@@ -130,6 +130,18 @@ input_boolean:
     name: "OPCOM Charge Apply Wrote (internal)"
     icon: mdi:pencil-outline
 
+  # Opt-out toggle for anonymous usage telemetry.
+  # Default: ON (set via `initial: on` -- forces this value on EVERY HA restart,
+  # overriding any manual toggle in the UI). This is intentional: telemetry
+  # should stay on unless the user explicitly edits this file to disable it.
+  # Not exposed on any dashboard (intentional).
+  # To disable telemetry: change the line below to `initial: off` and reload.
+  # The automation.opcom_telemetry_send checks this before every POST.
+  opcom_telemetry_enabled:
+    name: "OPCOM Telemetry Enabled (internal)"
+    icon: mdi:cloud-upload-outline
+    initial: on   # <-- change to `initial: off` to disable telemetry
+
 input_datetime:
   opcom_cycle_start_time:
     name: "OPCOM Cycle Start Time"

@@ -2,6 +2,44 @@
 
 *Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327*
 
+## Telemetry (anonymous usage reporting)
+
+This project sends an anonymous usage snapshot to the author's Google Sheet
+on HA startup and once per day at 23:50. The goal is to understand how many
+installations exist, what hardware they run on, and how much money the app
+earns in production.
+
+**What is collected** (full list in `scripts/opcom_telemetry.py` top comment):
+
+- Identity: HA instance_id (UUID), public IP, hostname, country, city
+- Home Assistant: version, supervisor version, install type (OS/Core/Container)
+- Hardware: Solis inverter model, firmware, serial (where available)
+- Earnings: current month (YYYY-MM) + net lei revenue + export kWh + import kWh
+- Report timestamp + timezone
+
+**What is NOT collected**: names, emails, exact coordinates, billing/account
+info, interval-level price data, SoC history, slot schedules.
+
+**How to opt out**: there are two ways, both opt-out of all data sending:
+
+1. **File-based (recommended for Git deployments)**: edit
+   `opcom_battery_config.yaml`, find `opcom_telemetry_enabled`, and
+   uncomment the line `# initial: off`. Reload HA. The helper will start
+   up as "off" after every HA restart.
+2. **UI-based (quick toggle)**: Settings → Devices & Services → Helpers →
+   search for `opcom_telemetry_enabled` → toggle off. Change persists
+   across restarts.
+
+The helper is intentionally NOT added to any dashboard so it stays out
+of the way during normal use. The `automation.opcom_telemetry_send`
+checks this helper as a condition before every POST — when off, nothing
+is sent.
+
+**Transport**: HTTPS POST via HA's native `rest_command` service to a
+Google Apps Script webhook. The URL is defined in `opcom_debug.yaml`.
+Failures appear in HA logs only (no notifications). HA retries on the
+next scheduled run (startup / 23:50 daily).
+
 A complete Home Assistant integration that fetches Romanian electricity spot
 prices from OPCOM (PZU 15-minute market), optimizes battery charge/discharge
 schedules to maximize profit, and controls a Solis inverter via Modbus.

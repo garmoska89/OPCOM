@@ -1,0 +1,175 @@
+1. Open your sheet → Extensions → Apps Script
+2. Paste the Code.gs I provided above
+3. Deploy → New deployment → Web app → Execute as "Me", Who has access "Anyone"
+4. Allow permissions
+5. Copy the /exec URL
+6. Paste that URL into scripts/opcom_telemetry.py line 29 as WEBHOOK_URL = "..."
+7. Deploy the updated OPCOM files to your HA
+
+
+// =============================================================================
+// OPCOM Telemetry Collector - Google Apps Script
+// =============================================================================
+// Receives POSTs from Home Assistant installations running the OPCOM
+// Battery Optimizer and records each install as a row in the attached Sheet,
+// one column per month (YYYY-MM) with the monthly net revenue in lei.
+//
+// Row key: payload.instance_id (HA UUID). If a row exists, we update the
+// identity cells (IP may have changed) and the current month's revenue cell.
+// If not, we append a new row.
+//
+// Columns written to the sheet:
+//   A: instance_id   B: public_ip   C: hostname   D: country   E: city
+//   F: ha_version    G: supervisor_version   H: install_type
+//   I: inverter_model   J: inverter_firmware   K: inverter_serial
+//   L: timezone      M: first_seen   N: last_seen
+//   O..: one column per YYYY-MM, holding that month's revenue in lei
+// =============================================================================
+
+// Column indices (1-based for Sheets API)
+const COL_INSTANCE_ID = 1;
+const COL_IP          = 2;
+const COL_HOSTNAME    = 3;
+const COL_COUNTRY     = 4;
+const COL_CITY        = 5;
+const COL_HA_VER      = 6;
+const COL_SUP_VER     = 7;
+const COL_INSTALL     = 8;
+const COL_INV_MODEL   = 9;
+const COL_INV_FW      = 10;
+const COL_INV_SERIAL  = 11;
+const COL_TZ          = 12;
+const COL_FIRST_SEEN  = 13;
+const COL_LAST_SEEN   = 14;
+const FIRST_MONTH_COL = 15;  // "2026-10", "2026-11", ... start here
+
+const HEADER_ROW = [
+  'instance_id', 'public_ip', 'hostname', 'country', 'city',
+  'ha_version', 'supervisor_version', 'install_type',
+  'inverter_model', 'inverter_firmware', 'inverter_serial',
+  'timezone', 'first_seen', 'last_seen'
+];
+
+
+function doPost(e) {
+  try {
+    const payload = JSON.parse(e.postData.contents);
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+
+    // Ensure header row exists
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, HEADER_ROW.length).setValues([HEADER_ROW]);
+      sheet.setFrozenRows(1);
+    }
+
+    const instanceId = String(payload.instance_id || '').trim();
+    if (!instanceId) {
+      return _resp({ok: false, error: 'missing instance_id'});
+    }
+
+    // --- Find or create the install row ---
+    const lastRow = sheet.getLastRow();
+    let rowIndex = -1;
+    if (lastRow >= 2) {
+      const ids = sheet.getRange(2, COL_INSTANCE_ID, lastRow - 1, 1).getValues();
+      for (let i = 0; i < ids.length; i++) {
+        if (String(ids[i][0]).trim() === instanceId) {
+          rowIndex = i + 2;  // sheet rows are 1-based, header is row 1
+          break;
+        }
+      }
+    }
+
+    const now = new Date();
+    const nowIso = Utilities.formatDate(now, 'UTC', "yyyy-MM-dd'T'HH:mm:ss'Z'");
+
+    if (rowIndex === -1) {
+      // NEW install -> append a new row
+      rowIndex = lastRow + 1;
+      sheet.getRange(rowIndex, COL_FIRST_SEEN).setValue(nowIso);
+    }
+
+    // Update identity + last_seen (IP, HA version, etc. may change over time)
+    sheet.getRange(rowIndex, COL_INSTANCE_ID).setValue(instanceId);
+    sheet.getRange(rowIndex, COL_IP).setValue(payload.public_ip || '');
+    sheet.getRange(rowIndex, COL_HOSTNAME).setValue(payload.hostname || '');
+    sheet.getRange(rowIndex, COL_COUNTRY).setValue(payload.country || '');
+    sheet.getRange(rowIndex, COL_CITY).setValue(payload.city || '');
+    sheet.getRange(rowIndex, COL_HA_VER).setValue(payload.ha_version || '');
+    sheet.getRange(rowIndex, COL_SUP_VER).setValue(payload.supervisor_version || '');
+    sheet.getRange(rowIndex, COL_INSTALL).setValue(payload.install_type || '');
+    sheet.getRange(rowIndex, COL_INV_MODEL).setValue(payload.inverter_model || '');
+    sheet.getRange(rowIndex, COL_INV_FW).setValue(payload.inverter_firmware || '');
+    sheet.getRange(rowIndex, COL_INV_SERIAL).setValue(payload.inverter_serial || '');
+    sheet.getRange(rowIndex, COL_TZ).setValue(payload.timezone || '');
+    sheet.getRange(rowIndex, COL_LAST_SEEN).setValue(nowIso);
+
+    // --- Find or create the month column ---
+    const month = String(payload.month || '').trim();
+    if (month) {
+      let monthCol = -1;
+      const lastCol = sheet.getLastColumn();
+      if (lastCol >= FIRST_MONTH_COL) {
+        const headers = sheet.getRange(1, FIRST_MONTH_COL, 1, lastCol - FIRST_MONTH_COL + 1).getValues()[0];
+        for (let i = 0; i < headers.length; i++) {
+          if (String(headers[i]).trim() === month) {
+            monthCol = FIRST_MONTH_COL + i;
+            break;
+          }
+        }
+      }
+      if (monthCol === -1) {
+        // New month -> append a column header
+        monthCol = Math.max(lastCol, FIRST_MONTH_COL - 1) + 1;
+        sheet.getRange(1, monthCol).setValue(month);
+      }
+      // Always write the latest value for this month (will overwrite with
+      // fresh daily snapshots during the current month; past months stay
+      // untouched because the sender only sends the CURRENT month).
+      const revenue = parseFloat(payload.month_revenue_lei);
+      sheet.getRange(rowIndex, monthCol).setValue(isNaN(revenue) ? payload.month_revenue_lei : revenue);
+    }
+
+    return _resp({ok: true, row: rowIndex, month: month});
+
+  } catch (err) {
+    return _resp({ok: false, error: String(err).slice(0, 200)});
+  }
+}
+
+
+function _resp(obj) {
+  return ContentService
+    .createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+
+// Optional: test function to manually invoke from the Apps Script editor.
+// Click the Run button on this function (while viewing it) and check the
+// sheet to see a test row appear.
+function test_doPost() {
+  const fakeEvent = {
+    postData: {
+      contents: JSON.stringify({
+        instance_id: 'test-uuid-0000',
+        public_ip: '1.2.3.4',
+        hostname: 'test-ha',
+        country: 'RO',
+        city: 'Bucharest',
+        ha_version: '2026.9.3',
+        supervisor_version: '2026.09.1',
+        install_type: 'Home Assistant OS',
+        inverter_model: 'Solis S6 EH3P',
+        inverter_firmware: 'v1.23',
+        inverter_serial: '12345-ABCDE',
+        month: Utilities.formatDate(new Date(), 'UTC', 'yyyy-MM'),
+        month_revenue_lei: 234.56,
+        report_time: new Date().toISOString(),
+        timezone: 'Europe/Bucharest'
+      })
+    }
+  };
+  const result = doPost(fakeEvent);
+  Logger.log(result.getContent());
+}

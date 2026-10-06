@@ -47,6 +47,28 @@ recorder:
       - sensor.opcom_schedule_raw
       - input_boolean.opcom_schedule_refresh
 
+# ---------------------------------------------------------------------------
+# Public IP + geolocation (for telemetry).
+# Polls ip-api.com once a day. State = country code, attributes = ip + city.
+# ip-api.com free tier: 45 req/min, no key, no HTTPS (http only).
+# Used by rest_command.opcom_telemetry_post in opcom_debug.yaml.
+# ---------------------------------------------------------------------------
+rest:
+  - resource: "http://ip-api.com/json/?fields=status,country,countryCode,city,query"
+    scan_interval: 86400   # 24 h
+    timeout: 10
+    headers:
+      User-Agent: "HomeAssistant-OPCOM/1.0"
+    sensor:
+      - name: "OPCOM Public Geo"
+        unique_id: opcom_public_geo
+        # State = country code (e.g. "RO"). Short, fits HA's 255-char cap.
+        value_template: "{{ value_json.countryCode | default('') }}"
+        json_attributes:
+          - query     # the public IP
+          - country   # full country name (e.g. "Romania")
+          - city
+
 command_line:
   - sensor:
       name: "OPCOM Raw Data"

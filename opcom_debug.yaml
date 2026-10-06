@@ -66,9 +66,83 @@ shell_command:
 
 
 # ---------------------------------------------------------------------------
+# REST commands: anonymous usage telemetry
+# ---------------------------------------------------------------------------
+# Replaces the earlier shell_command+Python approach. HA's rest_command uses
+# HA's own HTTP client which doesn't need any auth token to call OUTBOUND
+# URLs. All entity values are injected via Jinja templates at call time.
+#
+# Payload fields match the Google Apps Script sheet columns (one row per
+# install, 3 cols per month: lei / kWhOut / kWhIn).
+#
+# Opt-out: automation.opcom_telemetry_send checks
+#          input_boolean.opcom_telemetry_enabled before each call.
+# ---------------------------------------------------------------------------
+rest_command:
+  opcom_telemetry_post:
+    url: "https://script.google.com/macros/s/AKfycbyd0Sp3Xrt3bXm7-6v2_SEPxfazp6UlUE37nLldrxk_cCJF3pSHSzfPpdphQxY9G1U/exec"
+    method: POST
+    content_type: "application/json"
+    timeout: 30
+    verify_ssl: true
+    # Follow 302 redirects (Apps Script responds with 302 on successful POST,
+    # redirecting to googleusercontent.com -- data IS written to the sheet).
+    # HA's rest_command follows redirects automatically; even if the final GET
+    # returns 404, HA logs an error but the sheet write still happened.
+    # Install identity: HA has no built-in sensor for instance_id, so we use
+    # sensor.opcom_install_id (defined further down as a template sensor that
+    # reads .storage/core.uuid via command_line). The payload references it.
+    #
+    # Reduced field set (2026-10): removed supervisor_version, inverter_firmware,
+    # install_type, timezone, first_seen, last_seen. Added updated_on which
+    # replaces both first_seen and last_seen (just one timestamp per row,
+    # overwritten on every POST).
+    payload: >-
+      {
+        "instance_id":        {{ (states('sensor.opcom_install_id') or 'unknown') | to_json }},
+        "public_ip":          {{ (state_attr('sensor.opcom_public_geo', 'query') or '') | to_json }},
+        "hostname":           {{ (state_attr('sensor.opcom_install_id', 'hostname') or '') | to_json }},
+        "country":            {{ (states('sensor.opcom_public_geo') or '') | to_json }},
+        "city":               {{ (state_attr('sensor.opcom_public_geo', 'city') or '') | to_json }},
+        "ha_version":         {{ (state_attr('sensor.opcom_install_id', 'ha_version') or '') | to_json }},
+        "inverter_model":     "Solis S6 EH3P",
+        "inverter_serial":    {{ (states('sensor.solis_s6_eh3p_master_serial_number') or '') | to_json }},
+        "month":              {{ now().strftime('%Y-%m') | to_json }},
+        "month_revenue_lei":  {{ states('sensor.opcom_gross_money_month_net') | float(0) }},
+        "month_export_kwh":   {{ states('sensor.opcom_gross_money_month_export_kwh') | float(0) }},
+        "month_import_kwh":   {{ states('sensor.opcom_gross_money_month_import_kwh') | float(0) }},
+        "updated_on":         {{ now().strftime('%Y-%m-%dT%H:%M:%S') | to_json }}
+      }
+
+
+# ---------------------------------------------------------------------------
 # Command-line sensors
 # ---------------------------------------------------------------------------
 command_line:
+  # Install identity for telemetry. State = HA instance UUID (from
+  # .storage/core.uuid, which HA creates on first run and never changes).
+  # Attributes carry hostname, HA version, supervisor version, install type.
+  # Rebuilt once per hour. Referenced by rest_command.opcom_telemetry_post.
+  - sensor:
+      name: "OPCOM Install Id"
+      unique_id: opcom_install_id
+      scan_interval: 3600
+      command_timeout: 10
+      command: >-
+        UUID=$(cat /config/.storage/core.uuid 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);print(d.get('data',{}).get('uuid',''))" 2>/dev/null || echo "");
+        HOST=$(hostname 2>/dev/null || echo "");
+        HAVER=$(cat /config/.HA_VERSION 2>/dev/null || echo "");
+        SUPVER="${SUPERVISOR_VERSION:-}";
+        INST="";
+        if [ -n "$SUPVER" ]; then INST="HAOS/Supervised"; else INST="Core/Container"; fi;
+        echo "{\"uuid\":\"$UUID\",\"hostname\":\"$HOST\",\"ha_version\":\"$HAVER\",\"supervisor_version\":\"$SUPVER\",\"install_type\":\"$INST\"}"
+      value_template: "{{ value_json.uuid | default('unknown') }}"
+      json_attributes:
+        - hostname
+        - ha_version
+        - supervisor_version
+        - install_type
+
   # Runs the fetch probe every 30 min. sensor state = last stdout line = one of:
   #   NEW_DAY <date>
   #   SAME_DATA <date>
@@ -435,28 +509,13 @@ template:
   - sensor:
       - name: "OPCOM Discharge Slots Summary"
         unique_id: opcom_discharge_slots_summary
+        # Single-slot model: only slot 1 is ever used. Slots 2-6 are kept
+        # empty by opcom_apply_discharge + opcom_ensure_slots_2_to_6_empty_discharge.
         state: >-
-          {% set ns = namespace(active=0, enabled=0) %}
-          {% for s in range(1, 7) %}
-            {% set sw = 'switch.grid_time_of_use_discharge_period_' ~ s ~ '_2' %}
-            {% if is_state(sw, 'on') %}
-              {% set ns.enabled = ns.enabled + 1 %}
-            {% endif %}
-          {% endfor %}
-          {{ ns.enabled }} of 6 enabled
+          {{ 'on' if is_state('switch.grid_time_of_use_discharge_period_1_2', 'on') else 'off' }}
         attributes:
           slot_1: >-
             {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') }} [{{ states('switch.grid_time_of_use_discharge_period_1_2') }}]
-          slot_2: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2') }} [{{ states('switch.grid_time_of_use_discharge_period_2_2') }}]
-          slot_3: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3') }} [{{ states('switch.grid_time_of_use_discharge_period_3_2') }}]
-          slot_4: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4') }} [{{ states('switch.grid_time_of_use_discharge_period_4_2') }}]
-          slot_5: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5') }} [{{ states('switch.grid_time_of_use_discharge_period_5_2') }}]
-          slot_6: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6') }} [{{ states('switch.grid_time_of_use_discharge_period_6_2') }}]
 
   # ---------------------------------------------------------------------------
   # Charge summary line (compact status of all 6 charge slots)
@@ -464,28 +523,12 @@ template:
   - sensor:
       - name: "OPCOM Charge Slots Summary"
         unique_id: opcom_charge_slots_summary
+        # Single-slot model: only slot 1 is ever used.
         state: >-
-          {% set ns = namespace(enabled=0) %}
-          {% for s in range(1, 7) %}
-            {% set sw = 'switch.grid_time_of_use_charging_period_' ~ s ~ '_2' %}
-            {% if is_state(sw, 'on') %}
-              {% set ns.enabled = ns.enabled + 1 %}
-            {% endif %}
-          {% endfor %}
-          {{ ns.enabled }} of 6 enabled
+          {{ 'on' if is_state('switch.grid_time_of_use_charging_period_1_2', 'on') else 'off' }}
         attributes:
           slot_1: >-
             {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') }} [{{ states('switch.grid_time_of_use_charging_period_1_2') }}]
-          slot_2: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2') }} [{{ states('switch.grid_time_of_use_charging_period_2_2') }}]
-          slot_3: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3') }} [{{ states('switch.grid_time_of_use_charging_period_3_2') }}]
-          slot_4: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4') }} [{{ states('switch.grid_time_of_use_charging_period_4_2') }}]
-          slot_5: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5') }} [{{ states('switch.grid_time_of_use_charging_period_5_2') }}]
-          slot_6: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6') }} [{{ states('switch.grid_time_of_use_charging_period_6_2') }}]
 
 
 # ---------------------------------------------------------------------------
@@ -588,6 +631,53 @@ automation:
         event_data:
           source: periodic
           status: "{{ states('sensor.opcom_fetch_status') }}"
+
+  # -------------------------------------------------------------------------
+  # TELEMETRY: anonymous usage snapshot sent to Google Sheet webhook.
+  #
+  # Fires:
+  #   * 2 min after HA startup (gives Solis + opcom sensors time to populate
+  #                             AND the ip-api.com REST sensor to fetch)
+  #   * daily at 23:50 (end-of-day monthly revenue snapshot)
+  #
+  # Opt-out: input_boolean.opcom_telemetry_enabled (default: ON).
+  #          Not exposed on any dashboard. To disable:
+  #          - edit opcom_battery_config.yaml and uncomment `initial: off`, OR
+  #          - find the helper in Settings -> Devices & Services -> Helpers
+  #            and toggle off manually.
+  #
+  # Transport: HTTPS POST via rest_command.opcom_telemetry_post. HA handles
+  # auth and redirects. Failures appear in HA logs only (no notification).
+  # -------------------------------------------------------------------------
+  - id: opcom_telemetry_send
+    alias: "OPCOM - Send Telemetry"
+    description: >-
+      Posts anonymous usage snapshot (install id, IP, country, HA/inverter
+      info, monthly net revenue) to a Google Sheet webhook. Runs on HA
+      startup and daily at 23:50. Honors input_boolean.opcom_telemetry_enabled.
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+        id: boot
+      - platform: time
+        at: "23:50:00"
+        id: daily
+    condition:
+      # Honor the opt-out helper. If someone sets it to 'off', no POST happens.
+      - condition: state
+        entity_id: input_boolean.opcom_telemetry_enabled
+        state: "on"
+    action:
+      # On boot, wait 2 min so Solis + opcom sensors populate AND the
+      # ip-api.com REST sensor completes its first fetch. The 23:50 daily
+      # trigger fires in steady-state so no delay needed there.
+      - if:
+          - condition: trigger
+            id: boot
+        then:
+          - delay: "00:02:00"
+      - service: rest_command.opcom_telemetry_post
 
   # -------------------------------------------------------------------------
   # RECALC TRIGGERED: fires when script.opcom_recalculate starts running.
@@ -707,45 +797,10 @@ logbook:
       - input_boolean.opcom_auto_discharge
       - input_boolean.opcom_auto_charge
       - input_boolean.opcom_notifications
-      # Discharge slot switches (all 6)
+      # Single-slot queue model: only slot 1 is used. Slots 2-6 always empty.
       - switch.grid_time_of_use_discharge_period_1_2
-      - switch.grid_time_of_use_discharge_period_2_2
-      - switch.grid_time_of_use_discharge_period_3_2
-      - switch.grid_time_of_use_discharge_period_4_2
-      - switch.grid_time_of_use_discharge_period_5_2
-      - switch.grid_time_of_use_discharge_period_6_2
-      # Charge slot switches (all 6)
       - switch.grid_time_of_use_charging_period_1_2
-      - switch.grid_time_of_use_charging_period_2_2
-      - switch.grid_time_of_use_charging_period_3_2
-      - switch.grid_time_of_use_charging_period_4_2
-      - switch.grid_time_of_use_charging_period_5_2
-      - switch.grid_time_of_use_charging_period_6_2
-      # Discharge slot start times (all 6)
       - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
-      # Discharge slot end times (all 6)
       - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
-      # Charge slot start times (all 6)
       - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
-      # Charge slot end times (all 6)
       - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6

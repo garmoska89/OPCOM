@@ -130,6 +130,13 @@ views:
                     tap_action:
                       action: call-service
                       service: script.opcom_fetch_now
+                  - type: button
+                    name: Send Telemetry
+                    icon: mdi:cloud-upload-outline
+                    action_name: Send
+                    tap_action:
+                      action: call-service
+                      service: rest_command.opcom_telemetry_post
                   - type: divider
                   - entity: sensor.opcom_is_discharging
                     name: Discharging Now
@@ -852,6 +859,12 @@ views:
             tap_action:
               action: call-service
               service: script.opcom_fetch_now
+          - type: button
+            name: Send Telemetry
+            icon: mdi:cloud-upload-outline
+            tap_action:
+              action: call-service
+              service: rest_command.opcom_telemetry_post
           - type: button
             name: Refresh Schedule
             icon: mdi:refresh-circle
