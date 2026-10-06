@@ -1,0 +1,12 @@
+{
+  "db_path": "/config/home-assistant_v2.db",
+  "output_path": "/config/packages/opcom/scripts/opcom_gross_money.json",
+  "cache_dir": "/config/packages/opcom/scripts/opcom_gross_money_cache",
+  "master_power_entity": "sensor.solis_s6_eh3p_master_grid_power_net",
+  "slave_power_entity": "sensor.solis_s6_eh3p_slave_grid_power_net",
+  "price_entity": "sensor.opcom_current_price_kwh",
+  "sign_export_positive": true,
+  "slot_minutes": 15,
+  "timezone": "Europe/Bucharest",
+  "currency": "RON"
+}
