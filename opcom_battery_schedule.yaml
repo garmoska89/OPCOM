@@ -1,0 +1,769 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Battery Schedule Automation
+# =============================================================================
+# Single-slot queue model (2026-11 refactor):
+#
+#   The optimizer (opcom_battery_calc.py) produces a full ORDERED queue of
+#   best windows (one per run of consecutive top-N intervals; gaps split them).
+#   Home Assistant plays through the queue one window at a time on
+#   SOLIS SLOT 1 ONLY. Slots 2-6 are always kept empty (00:00-00:00, switch off).
+#
+#   When the active window ends (clock passes planned end), the next recalc
+#   picks the next-upcoming queue entry and writes it to slot 1. If the queue
+#   is empty or exhausted, slot 1 is wiped. All queue management lives in HA
+#   (not in the optimizer).
+#
+#   Max-discharge-periods / max-charge-periods sliders no longer exist --
+#   the queue has no cap.
+#
+# HA location: /config/packages/opcom/opcom_battery_schedule.yaml
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Shell commands
+# ---------------------------------------------------------------------------
+shell_command:
+  opcom_calc_schedule: >-
+    python3 /config/packages/opcom/scripts/opcom_battery_calc.py /config/packages/opcom/scripts/opcom_battery_input.json
+
+  opcom_write_schedule_input: >-
+    python3 /config/packages/opcom/scripts/opcom_write_input.py
+    --today-prices '{{ state_attr("sensor.opcom_prices", "today_prices") }}'
+    --tomorrow-prices '{{ state_attr("sensor.opcom_prices", "tomorrow_prices") }}'
+    --today-date '{{ state_attr("sensor.opcom_prices", "today_date") }}'
+    --tomorrow-date '{{ state_attr("sensor.opcom_prices", "tomorrow_date") }}'
+    --soc {{ states("sensor.solis_s6_eh3p_master_battery_soc") | float(0) }}
+    --capacity-ah {{ states("input_number.opcom_battery_capacity_ah") | float(1000) }}
+    --voltage {{ states("sensor.solis_s6_eh3p_master_battery_voltage") | float(48) }}
+    --auto-discharge {{ states("input_boolean.opcom_auto_discharge") }}
+    --min-soc {{ states("input_number.opcom_battery_min_soc") | float(20) }}
+    --max-discharge-a {{ states("input_number.opcom_battery_max_discharge_a") | float(200) }}
+    --min-price {{ states("input_number.opcom_min_price_threshold") | float(0) }}
+    --is-discharging {{ states("sensor.opcom_is_discharging") }}
+    --auto-charge {{ states("input_boolean.opcom_auto_charge") }}
+    --charge-target-soc {{ states("input_number.opcom_charge_target_soc") | float(80) }}
+    --max-charge-current-a {{ states("input_number.opcom_max_charge_current_a") | float(100) }}
+    --max-charge-price {{ states("input_number.opcom_max_charge_price") | float(500) }}
+    --is-charging {{ states("sensor.opcom_is_charging") }}
+    --cycle-start-hour {{ states("input_datetime.opcom_cycle_start_time").split(":")[0] | int(14) }}
+    --cycle-start-minute {{ states("input_datetime.opcom_cycle_start_time").split(":")[1] | int(0) }}
+    --now-hour {{ now().hour }}
+    --now-minute {{ now().minute }}
+
+# ---------------------------------------------------------------------------
+# Raw schedule file reader (command_line sensor + json_attributes).
+# File is written by opcom_battery_calc.py; may be several KB so we must use
+# json_attributes to bypass HA's 255-char state cap.
+# ---------------------------------------------------------------------------
+command_line:
+  - sensor:
+      name: "OPCOM Schedule Raw"
+      unique_id: opcom_schedule_raw
+      command: >-
+        cat /config/www/opcom/opcom_battery_schedule.json 2>/dev/null ||
+        echo '{"timestamp":"","cycle":"","current_soc":0,"battery_voltage":0,"discharge":{},"charge":{}}'
+      value_template: "{{ value_json.timestamp | default('unknown') }}"
+      json_attributes:
+        - timestamp
+        - cycle
+        - current_soc
+        - battery_voltage
+        - discharge
+        - charge
+      scan_interval: 10
+
+# ---------------------------------------------------------------------------
+# Trigger boolean used by script.opcom_recalculate to force a template refresh.
+# ---------------------------------------------------------------------------
+input_boolean:
+  opcom_schedule_refresh:
+    name: "OPCOM Schedule Refresh Trigger"
+    icon: mdi:refresh
+
+# ---------------------------------------------------------------------------
+# Template sensors
+# ---------------------------------------------------------------------------
+template:
+  - trigger:
+      - platform: time_pattern
+        seconds: "/30"
+      - platform: state
+        entity_id: input_boolean.opcom_schedule_refresh
+      - platform: state
+        entity_id: sensor.opcom_schedule_raw
+        not_to:
+          - unknown
+          - unavailable
+    sensor:
+      # ---- Schedule sensor: mirrors sensor.opcom_schedule_raw attributes ----
+      - name: "OPCOM Schedule"
+        unique_id: opcom_schedule
+        state: "{{ state_attr('sensor.opcom_schedule_raw', 'timestamp') }}"
+        attributes:
+          timestamp: "{{ state_attr('sensor.opcom_schedule_raw', 'timestamp') }}"
+          cycle: "{{ state_attr('sensor.opcom_schedule_raw', 'cycle') }}"
+          current_soc: "{{ state_attr('sensor.opcom_schedule_raw', 'current_soc') }}"
+          battery_voltage: "{{ state_attr('sensor.opcom_schedule_raw', 'battery_voltage') }}"
+          discharge: "{{ state_attr('sensor.opcom_schedule_raw', 'discharge') }}"
+          charge: "{{ state_attr('sensor.opcom_schedule_raw', 'charge') }}"
+
+      # ---- Window queue (next-upcoming windows for display) --------------
+      # Reads the "periods" lists from sensor.opcom_schedule.discharge/charge
+      # and surfaces them as a flat list, with each window tagged next/active/past
+      # relative to current time. Useful for dashboards to show the full queue.
+      - name: "OPCOM Window Queue"
+        unique_id: opcom_window_queue
+        state: >-
+          {% set d = state_attr('sensor.opcom_schedule', 'discharge') or {} %}
+          {% set c = state_attr('sensor.opcom_schedule', 'charge') or {} %}
+          D:{{ (d.windows_count | default(0)) }} C:{{ (c.windows_count | default(0)) }}
+        attributes:
+          discharge_windows: >-
+            {{ (state_attr('sensor.opcom_schedule', 'discharge') or {}).get('periods', []) }}
+          charge_windows: >-
+            {{ (state_attr('sensor.opcom_schedule', 'charge') or {}).get('periods', []) }}
+          discharge_next_window: >-
+            {% set periods = (state_attr('sensor.opcom_schedule', 'discharge') or {}).get('periods', []) %}
+            {{ periods[0] if periods and periods | length > 0 else {} }}
+          charge_next_window: >-
+            {% set periods = (state_attr('sensor.opcom_schedule', 'charge') or {}).get('periods', []) %}
+            {{ periods[0] if periods and periods | length > 0 else {} }}
+
+  - sensor:
+      # ---- Is the inverter currently discharging? ----
+      # SINGLE-SLOT model: only Solis slot 1 is ever used. We trust the
+      # inverter's own switch + time registers as the source of truth. The
+      # schedule-based fallback is no longer needed since we always keep slot 1
+      # synced to the first-in-queue window.
+      - name: "OPCOM Is Discharging"
+        unique_id: opcom_is_discharging
+        state: >-
+          {% set now_t = now().strftime('%H:%M') %}
+          {% set s = states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') | default('00:00:00') %}
+          {% set e = states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') | default('00:00:00') %}
+          {{ 'on' if (is_state('switch.grid_time_of_use_discharge_period_1_2', 'on')
+                      and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+
+      # ---- Is the inverter currently charging? ----
+      - name: "OPCOM Is Charging"
+        unique_id: opcom_is_charging
+        state: >-
+          {% set now_t = now().strftime('%H:%M') %}
+          {% set s = states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') | default('00:00:00') %}
+          {% set e = states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') | default('00:00:00') %}
+          {{ 'on' if (is_state('switch.grid_time_of_use_charging_period_1_2', 'on')
+                      and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+
+# ---------------------------------------------------------------------------
+# Scripts
+# ---------------------------------------------------------------------------
+script:
+  # ---- Full recalculation + queue advance -------------------------------------
+  # Runs the optimizer, then applies the next-upcoming window from the queue
+  # to Solis slot 1. Ensures slots 2-6 stay empty.
+  opcom_recalculate:
+    alias: "OPCOM - Recalculate Schedule"
+    sequence:
+      - service: shell_command.opcom_write_schedule_input
+      - delay: "00:00:02"
+      - service: shell_command.opcom_calc_schedule
+      - delay: "00:00:03"
+      # Force sensor.opcom_schedule to re-read the new JSON file
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:01"
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:02"
+      # Apply (writes next window to slot 1 if auto on; wipes if off)
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_auto_discharge
+            state: "on"
+        then:
+          - service: script.opcom_apply_discharge
+        else:
+          - service: script.opcom_wipe_discharge_slot1
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_auto_charge
+            state: "on"
+        then:
+          - service: script.opcom_apply_charge
+        else:
+          - service: script.opcom_wipe_charge_slot1
+
+  # ---- Apply DISCHARGE: write next-upcoming queue window to Solis slot 1 -----
+  #
+  # Single-slot design:
+  #   1. Pick the next-upcoming window from sensor.opcom_schedule.discharge.periods
+  #      (today's windows with end > now).
+  #   2. Compare that window to current Solis slot 1 registers.
+  #   3. If match -> skip write (skip-if-unchanged).
+  #   4. If differ:
+  #        * if slot 1 is currently in an active discharge -> only write END time
+  #          (don't touch switch/current/cutoff while actively discharging to
+  #          avoid mid-discharge interruption)
+  #        * otherwise -> write all 5 registers
+  #   5. Always wipe slots 2-6 if any register in them is non-default.
+  #
+  # The skip-if-unchanged logic prevents unnecessary Modbus writes when the
+  # queue head hasn't changed between recalcs.
+  opcom_apply_discharge:
+    alias: "OPCOM - Apply Discharge Next Window"
+    sequence:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_discharge_apply_wrote
+      # Pick the FIRST window in the queue (earliest start-time).
+      # The optimizer already excludes completed intervals, so periods[0] is
+      # always the earliest future window regardless of today/tomorrow.
+      # The Solis inverter stores HH:MM start/end and compares against its own
+      # 24h clock -- it will start automatically when the clock matches, so
+      # writing tomorrow's time ahead of midnight is fine.
+      - variables:
+          periods: >-
+            {{ (state_attr('sensor.opcom_schedule', 'discharge') or {}).get('periods', []) }}
+          now_t: "{{ now().strftime('%H:%M') }}"
+          next_window: "{{ periods[0] if periods and periods | length > 0 else none }}"
+          max_a: "{{ states('input_number.opcom_battery_max_discharge_a') | float(200) }}"
+          min_soc: "{{ states('input_number.opcom_battery_min_soc') | float(20) }}"
+          # Current Solis slot 1 values
+          actual_start: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') }}"
+          actual_end: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') }}"
+          actual_current: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1') | float(0) }}"
+          actual_cutoff: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1') | float(0) }}"
+          actual_switch: "{{ states('switch.grid_time_of_use_discharge_period_1_2') }}"
+      # If no next window, wipe slot 1 (nothing to discharge)
+      - if:
+          - condition: template
+            value_template: "{{ next_window == none }}"
+        then:
+          - service: script.opcom_wipe_discharge_slot1
+        else:
+          # Write the next window to slot 1
+          - variables:
+              expected_start: "{{ next_window.start }}:00"
+              expected_end: "{{ next_window.end }}:00"
+              slot_matches: >-
+                {{ actual_start == expected_start and
+                   actual_end == expected_end and
+                   actual_current == max_a | float and
+                   actual_cutoff == min_soc | float and
+                   actual_switch == 'on' }}
+              # Is slot 1 currently active? (switch on + now within window)
+              slot_is_active: >-
+                {{ actual_switch == 'on' and
+                   actual_start != '00:00:00' and actual_end != '00:00:00' and
+                   actual_start[:5] <= now_t and now_t < actual_end[:5] }}
+          - if:
+              - condition: template
+                value_template: "{{ not slot_matches }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ slot_is_active }}"
+                then:
+                  # ACTIVE: only write END if it changed. Preserve start/current/cutoff/switch.
+                  - if:
+                      - condition: template
+                        value_template: "{{ actual_end != expected_end }}"
+                    then:
+                      - service: input_boolean.turn_on
+                        target:
+                          entity_id: input_boolean.opcom_discharge_apply_wrote
+                      - service: time.set_value
+                        target:
+                          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+                        data:
+                          time: "{{ expected_end }}"
+                else:
+                  # INACTIVE: write all 5 registers for slot 1
+                  - service: input_boolean.turn_on
+                    target:
+                      entity_id: input_boolean.opcom_discharge_apply_wrote
+                  - service: time.set_value
+                    target:
+                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+                    data:
+                      time: "{{ expected_start }}"
+                  - delay: "00:00:01"
+                  - service: time.set_value
+                    target:
+                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+                    data:
+                      time: "{{ expected_end }}"
+                  - delay: "00:00:01"
+                  - service: number.set_value
+                    target:
+                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1
+                    data:
+                      value: "{{ max_a }}"
+                  - delay: "00:00:01"
+                  - service: number.set_value
+                    target:
+                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
+                    data:
+                      value: "{{ min_soc }}"
+                  - delay: "00:00:01"
+                  - service: switch.turn_on
+                    target:
+                      entity_id: switch.grid_time_of_use_discharge_period_1_2
+      # Always ensure slots 2-6 are empty
+      - service: script.opcom_ensure_slots_2_to_6_empty_discharge
+
+  # ---- Apply CHARGE: mirror of apply discharge, slot 1 only ------------------
+  opcom_apply_charge:
+    alias: "OPCOM - Apply Charge Next Window"
+    sequence:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_charge_apply_wrote
+      # Pick the FIRST window in the queue (same logic as discharge above).
+      - variables:
+          periods: >-
+            {{ (state_attr('sensor.opcom_schedule', 'charge') or {}).get('periods', []) }}
+          now_t: "{{ now().strftime('%H:%M') }}"
+          next_window: "{{ periods[0] if periods and periods | length > 0 else none }}"
+          max_a: "{{ states('input_number.opcom_max_charge_current_a') | float(100) }}"
+          target_soc: "{{ states('input_number.opcom_charge_target_soc') | float(80) }}"
+          actual_start: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') }}"
+          actual_end: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') }}"
+          actual_current: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1') | float(0) }}"
+          actual_cutoff: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1') | float(0) }}"
+          actual_switch: "{{ states('switch.grid_time_of_use_charging_period_1_2') }}"
+      - if:
+          - condition: template
+            value_template: "{{ next_window == none }}"
+        then:
+          - service: script.opcom_wipe_charge_slot1
+        else:
+          - variables:
+              expected_start: "{{ next_window.start }}:00"
+              expected_end: "{{ next_window.end }}:00"
+              slot_matches: >-
+                {{ actual_start == expected_start and
+                   actual_end == expected_end and
+                   actual_current == max_a | float and
+                   actual_cutoff == target_soc | float and
+                   actual_switch == 'on' }}
+              slot_is_active: >-
+                {{ actual_switch == 'on' and
+                   actual_start != '00:00:00' and actual_end != '00:00:00' and
+                   actual_start[:5] <= now_t and now_t < actual_end[:5] }}
+          - if:
+              - condition: template
+                value_template: "{{ not slot_matches }}"
+            then:
+              - if:
+                  - condition: template
+                    value_template: "{{ slot_is_active }}"
+                then:
+                  - if:
+                      - condition: template
+                        value_template: "{{ actual_end != expected_end }}"
+                    then:
+                      - service: input_boolean.turn_on
+                        target:
+                          entity_id: input_boolean.opcom_charge_apply_wrote
+                      - service: time.set_value
+                        target:
+                          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+                        data:
+                          time: "{{ expected_end }}"
+                else:
+                  - service: input_boolean.turn_on
+                    target:
+                      entity_id: input_boolean.opcom_charge_apply_wrote
+                  - service: time.set_value
+                    target:
+                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+                    data:
+                      time: "{{ expected_start }}"
+                  - delay: "00:00:01"
+                  - service: time.set_value
+                    target:
+                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+                    data:
+                      time: "{{ expected_end }}"
+                  - delay: "00:00:01"
+                  - service: number.set_value
+                    target:
+                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1
+                    data:
+                      value: "{{ max_a }}"
+                  - delay: "00:00:01"
+                  - service: number.set_value
+                    target:
+                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1
+                    data:
+                      value: "{{ target_soc }}"
+                  - delay: "00:00:01"
+                  - service: switch.turn_on
+                    target:
+                      entity_id: switch.grid_time_of_use_charging_period_1_2
+      - service: script.opcom_ensure_slots_2_to_6_empty_charge
+
+  # ---- Wipe DISCHARGE slot 1 (sets to inactive state) ------------------------
+  opcom_wipe_discharge_slot1:
+    alias: "OPCOM - Wipe Discharge Slot 1"
+    sequence:
+      - service: switch.turn_off
+        target:
+          entity_id: switch.grid_time_of_use_discharge_period_1_2
+      - delay: "00:00:01"
+      - service: time.set_value
+        target:
+          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+        data:
+          time: "00:00:00"
+      - delay: "00:00:01"
+      - service: time.set_value
+        target:
+          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+        data:
+          time: "00:00:00"
+
+  # ---- Wipe CHARGE slot 1 ----------------------------------------------------
+  opcom_wipe_charge_slot1:
+    alias: "OPCOM - Wipe Charge Slot 1"
+    sequence:
+      - service: switch.turn_off
+        target:
+          entity_id: switch.grid_time_of_use_charging_period_1_2
+      - delay: "00:00:01"
+      - service: time.set_value
+        target:
+          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+        data:
+          time: "00:00:00"
+      - delay: "00:00:01"
+      - service: time.set_value
+        target:
+          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+        data:
+          time: "00:00:00"
+
+  # ---- Ensure DISCHARGE slots 2-6 stay empty ---------------------------------
+  # Loops over slots 2-6, writes 00:00 + switch off if any field is not already
+  # at the inactive state. Skip-if-unchanged keeps this cheap.
+  opcom_ensure_slots_2_to_6_empty_discharge:
+    alias: "OPCOM - Ensure Discharge Slots 2-6 Empty"
+    sequence:
+      - repeat:
+          count: 5
+          sequence:
+            - variables:
+                slot: "{{ repeat.index + 1 }}"  # 2..6
+                sw: "switch.grid_time_of_use_discharge_period_{{ slot }}_2"
+                st: "time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_{{ slot }}"
+                en: "time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_{{ slot }}"
+                already_empty: >-
+                  {{ is_state(sw, 'off') and
+                     states(st) == '00:00:00' and
+                     states(en) == '00:00:00' }}
+            - if:
+                - condition: template
+                  value_template: "{{ not already_empty }}"
+              then:
+                - service: switch.turn_off
+                  target:
+                    entity_id: "{{ sw }}"
+                - delay: "00:00:01"
+                - service: time.set_value
+                  target:
+                    entity_id: "{{ st }}"
+                  data:
+                    time: "00:00:00"
+                - delay: "00:00:01"
+                - service: time.set_value
+                  target:
+                    entity_id: "{{ en }}"
+                  data:
+                    time: "00:00:00"
+
+  # ---- Ensure CHARGE slots 2-6 stay empty ------------------------------------
+  opcom_ensure_slots_2_to_6_empty_charge:
+    alias: "OPCOM - Ensure Charge Slots 2-6 Empty"
+    sequence:
+      - repeat:
+          count: 5
+          sequence:
+            - variables:
+                slot: "{{ repeat.index + 1 }}"
+                sw: "switch.grid_time_of_use_charging_period_{{ slot }}_2"
+                st: "time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_{{ slot }}"
+                en: "time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_{{ slot }}"
+                already_empty: >-
+                  {{ is_state(sw, 'off') and
+                     states(st) == '00:00:00' and
+                     states(en) == '00:00:00' }}
+            - if:
+                - condition: template
+                  value_template: "{{ not already_empty }}"
+              then:
+                - service: switch.turn_off
+                  target:
+                    entity_id: "{{ sw }}"
+                - delay: "00:00:01"
+                - service: time.set_value
+                  target:
+                    entity_id: "{{ st }}"
+                  data:
+                    time: "00:00:00"
+                - delay: "00:00:01"
+                - service: time.set_value
+                  target:
+                    entity_id: "{{ en }}"
+                  data:
+                    time: "00:00:00"
+
+# ---------------------------------------------------------------------------
+# Automations
+# ---------------------------------------------------------------------------
+automation:
+  # ---- Dynamic recalculation (every recalc_interval_min minutes) ------------
+  - id: opcom_dynamic_recalc
+    alias: "OPCOM - Dynamic Recalculation"
+    description: >-
+      Runs the optimizer periodically and syncs Solis slot 1 with the
+      next-upcoming queue window. Also fires right after auto_discharge or
+      auto_charge is turned on.
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+        id: periodic
+      - platform: state
+        entity_id: input_boolean.opcom_auto_discharge
+        to: "on"
+        id: manual
+      - platform: state
+        entity_id: input_boolean.opcom_auto_charge
+        to: "on"
+        id: manual
+    condition:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.opcom_auto_discharge', 'on') or
+             is_state('input_boolean.opcom_auto_charge', 'on') }}
+    action:
+      - if:
+          - condition: template
+            value_template: >-
+              {% if trigger.id == 'manual' %}
+                true
+              {% else %}
+                {% set interval = states('input_number.opcom_recalc_interval_min') | int(30) %}
+                {{ now().minute % interval == 0 }}
+              {% endif %}
+        then:
+          - service: script.opcom_recalculate
+          - if:
+              - condition: state
+                entity_id: input_boolean.opcom_notifications
+                state: "on"
+            then:
+              - service: notify.persistent_notification
+                data:
+                  title: "OPCOM Schedule"
+                  message: >-
+                    {% set d = state_attr('sensor.opcom_schedule', 'discharge') %}
+                    {% set c = state_attr('sensor.opcom_schedule', 'charge') %}
+                    [{{ now().strftime('%H:%M') }}]
+                    Discharge: {{ d.message if d and d.status == 'ok' else d.status if d else 'N/A' }}
+                    | Charge: {{ c.message if c and c.status == 'ok' else c.status if c else 'N/A' }}
+
+  # ---- Startup recovery -------------------------------------------------------
+  # When HA restarts, we need to pick up where we left off cleanly instead of
+  # waiting up to 5 min for the next time_pattern tick.
+  #
+  # Scenarios this handles:
+  #   1. HA restarted while slot 1 was actively discharging (switch on, now
+  #      inside its time window). The recalc will:
+  #        - skip-if-unchanged if optimizer agrees with current slot 1 window
+  #        - write new end-time only if optimizer wants to shrink/extend
+  #        - call wipe_discharge_slot1 if optimizer returns no window (e.g.
+  #          SoC dropped below min_soc during HA downtime)
+  #      No restart of discharge happens -- preserves active flow via the
+  #      slot_is_active branch in opcom_apply_discharge.
+  #
+  #   2. HA restarted during idle time. Recalc runs, writes first-in-queue
+  #      window to slot 1, Solis clock starts it when the time arrives.
+  #
+  #   3. HA restarted while battery SoC is already below min_soc. Optimizer
+  #      returns status=skip with empty periods -> apply calls wipe_discharge_slot1.
+  #
+  # Trigger: homeassistant.start (fires once after HA has fully booted and
+  # all integrations are loaded). We also wait 30s for the solis_modbus
+  # integration to populate its sensors so our Jinja templates don't read
+  # 'unknown' values from the Solis entities.
+  - id: opcom_startup_recovery
+    alias: "OPCOM - Startup Recovery"
+    description: >-
+      On HA restart, inspect current Solis slot 1 state and reconcile with a
+      fresh optimizer run. Preserves active discharge if still optimal, stops
+      it if no longer valid, or writes the next-queued window to slot 1.
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    condition:
+      - condition: template
+        value_template: >-
+          {{ is_state('input_boolean.opcom_auto_discharge', 'on') or
+             is_state('input_boolean.opcom_auto_charge', 'on') }}
+    action:
+      # Wait for solis_modbus to populate its sensors (switch, times, SoC).
+      # If we skip this, the first recalc may read 'unknown' from Solis
+      # entities and the compare logic in apply_discharge would see every
+      # register as "mismatched" and rewrite them all unnecessarily.
+      - delay: "00:00:30"
+      # Also wait until opcom_prices has today_prices (max 60s). Without
+      # today's prices the optimizer can't build its price window.
+      - wait_template: >-
+          {{ (state_attr('sensor.opcom_prices', 'today_prices') | default([]) | length) == 96 }}
+        timeout: "00:01:00"
+        continue_on_timeout: true
+      - service: script.opcom_recalculate
+      # Optional notification so you can see "startup recovery done" in HA log
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_notifications
+            state: "on"
+        then:
+          - service: notify.persistent_notification
+            data:
+              title: "OPCOM Startup Recovery"
+              message: >-
+                [{{ now().strftime('%H:%M') }}]
+                HA restart detected. Slot 1 reconciled with fresh optimizer run.
+                Discharging now: {{ states('sensor.opcom_is_discharging') }},
+                Charging now: {{ states('sensor.opcom_is_charging') }}.
+
+  # ---- Advance queue when active window ends ---------------------------------
+  # When an active window's planned end time passes (sensor.opcom_is_discharging
+  # transitions on -> off), trigger a recalc so the next window gets written to
+  # slot 1 without waiting for the next scheduled recalc tick.
+  - id: opcom_queue_advance_discharge
+    alias: "OPCOM - Advance Discharge Queue on Window End"
+    trigger:
+      - platform: state
+        entity_id: sensor.opcom_is_discharging
+        from: "on"
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_auto_discharge
+        state: "on"
+    action:
+      - service: script.opcom_recalculate
+
+  - id: opcom_queue_advance_charge
+    alias: "OPCOM - Advance Charge Queue on Window End"
+    trigger:
+      - platform: state
+        entity_id: sensor.opcom_is_charging
+        from: "on"
+        to: "off"
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_auto_charge
+        state: "on"
+    action:
+      - service: script.opcom_recalculate
+
+  # ---- Disable discharge when Auto Discharge turned off ---------------------
+  - id: opcom_disable_discharge
+    alias: "OPCOM - Disable Discharge (auto off)"
+    trigger:
+      - platform: state
+        entity_id: input_boolean.opcom_auto_discharge
+        to: "off"
+    action:
+      - service: script.opcom_wipe_discharge_slot1
+      - service: script.opcom_ensure_slots_2_to_6_empty_discharge
+
+  # ---- Disable charge when Auto Charge turned off --------------------------
+  - id: opcom_disable_charge
+    alias: "OPCOM - Disable Charge (auto off)"
+    trigger:
+      - platform: state
+        entity_id: input_boolean.opcom_auto_charge
+        to: "off"
+    action:
+      - service: script.opcom_wipe_charge_slot1
+      - service: script.opcom_ensure_slots_2_to_6_empty_charge
+
+  # ---- Safety: discharge SoC cutoff ------------------------------------------
+  # Fires when SoC drops below min_soc. Wipes ONLY slot 1 (slots 2-6 already empty).
+  # Queue naturally re-evaluates on next recalc tick; if SoC remains below min,
+  # the optimizer returns status=skip and nothing new gets written.
+  - id: opcom_soc_safety_discharge
+    alias: "OPCOM - Safety Discharge SoC Cutoff"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.solis_s6_eh3p_master_battery_soc
+        below: input_number.opcom_battery_min_soc
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_auto_discharge
+        state: "on"
+    action:
+      - service: script.opcom_wipe_discharge_slot1
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_notifications
+            state: "on"
+        then:
+          - service: notify.persistent_notification
+            data:
+              title: "OPCOM - SAFETY: Discharge Stopped"
+              message: >-
+                SoC {{ states('sensor.solis_s6_eh3p_master_battery_soc') }}%
+                reached min threshold. Discharge disabled.
+
+  # ---- Safety: charge SoC cutoff --------------------------------------------
+  - id: opcom_soc_safety_charge
+    alias: "OPCOM - Safety Charge SoC Cutoff"
+    trigger:
+      - platform: numeric_state
+        entity_id: sensor.solis_s6_eh3p_master_battery_soc
+        above: input_number.opcom_charge_target_soc
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_auto_charge
+        state: "on"
+    action:
+      - service: script.opcom_wipe_charge_slot1
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_notifications
+            state: "on"
+        then:
+          - service: notify.persistent_notification
+            data:
+              title: "OPCOM - SAFETY: Charge Stopped"
+              message: >-
+                SoC {{ states('sensor.solis_s6_eh3p_master_battery_soc') }}%
+                reached target. Charge disabled.
+
+  # ---- Update slot 1 cut-off SoC when min_soc slider changes -----------------
+  - id: opcom_update_discharge_cutoff_soc
+    alias: "OPCOM - Update Discharge Cut-off SoC"
+    trigger:
+      - platform: state
+        entity_id: input_number.opcom_battery_min_soc
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_auto_discharge
+        state: "on"
+    action:
+      - service: number.set_value
+        target:
+          entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
+        data:
+          value: "{{ states('input_number.opcom_battery_min_soc') | float(20) }}"

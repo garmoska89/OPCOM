@@ -1,0 +1,201 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Raw Data Sensor + Smart Polling
+# =============================================================================
+# Fetches OPCOM PZU 15-minute electricity prices via curl.
+# Extracts the date and 96 prices from the OPCOM PricePT15M HTML blob.
+# Uses only POSIX tools (curl, sed, tr) -- no Python.
+#
+# Result:
+#   sensor.opcom_raw_data
+#     state:  "2026-09-02"  (the date the prices are for)
+#     attr:   prices: [1153.05, 1136.78, ..., 1041.48]  (96 values)
+#
+# Polling policy (smart, added in v2 -- 2026-09-21):
+#   * The command_line sensor's scan_interval is a passive fallback (24 h);
+#     ACTUAL refresh cadence is driven by the automation opcom_raw_smart_poll
+#     defined below.
+#   * Cadence follows input_number.opcom_fetch_interval_min (5..120 min),
+#     which is INDEPENDENT of the battery recalc interval so you can poll
+#     OPCOM aggressively during PZU publication (~13:00-14:00) without
+#     recomputing the schedule every few minutes.
+#     Fires every 5 min, but calls homeassistant.update_entity only when
+#     now.minute % fetch_interval == 0.
+#   * When sensor.opcom_tomorrow_available == 'True' the poll is SKIPPED --
+#     we already have tomorrow's data; nothing new can arrive until midnight.
+#   * Around 00:01 (midnight rotation), tomorrow becomes today (empty tomorrow),
+#     so opcom_tomorrow_available flips to False and polling resumes.
+#   * A gate file (.opcom_have_tomorrow) is also maintained so the standalone
+#     opcom_fetch_probe.py (opcom_debug.yaml) respects the same skip logic.
+#   * Manual "Fetch Now" (see opcom_debug_dashboard.yaml) bypasses all gating.
+#
+# HA location: /config/packages/opcom/opcom_raw.yaml
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Recorder: HA default is 10 days. We want at least 7 days of history.
+# Since you have no recorder config, the default covers us.
+# Exclude the raw data and main prices sensors (large attributes waste DB space).
+# ---------------------------------------------------------------------------
+recorder:
+  exclude:
+    entities:
+      - sensor.opcom_raw_data
+      - sensor.opcom_prices
+      - sensor.opcom_schedule
+      - sensor.opcom_schedule_raw
+      - input_boolean.opcom_schedule_refresh
+
+command_line:
+  - sensor:
+      name: "OPCOM Raw Data"
+      unique_id: opcom_raw_data
+      # curl retries up to 3 times with 5 s delay on transient network errors
+      command: >-
+        DATA=$(curl -s --retry 3 --retry-delay 5 --retry-connrefused
+        --max-time 45
+        -H "User-Agent: HomeAssistant-OPCOM/1.0"
+        "https://www.opcom.ro/PricePT15M" | sed 's/<br>/\n/g');
+        DATE=$(echo "$DATA" | sed -n 's/.*Data:[[:space:]]*\([0-9-]*\).*/\1/p' | head -1);
+        PRICES=$(echo "$DATA" | sed -n 's/.*lei\/MWh\]:[[:space:]]*\([0-9.]*\).*/\1/p' | tr '\n' ',' | sed 's/,$//');
+        echo "{\"date\":\"$DATE\",\"prices\":[$PRICES]}"
+      value_template: "{{ value_json.date }}"
+      json_attributes:
+        - prices
+      # Passive fallback: 24 h. Real cadence is driven by opcom_raw_smart_poll below.
+      scan_interval: 86400
+      command_timeout: 60
+
+
+# ---------------------------------------------------------------------------
+# Gate file maintenance
+# ---------------------------------------------------------------------------
+# The standalone probe script (opcom_fetch_probe.py) reads a small text file
+# to decide whether to hit the network:
+#   /config/packages/opcom/scripts/opcom_log_cache/.opcom_have_tomorrow
+# When present, its content is the tomorrow date HA has latched. The probe
+# skips the fetch while that date is still >= its local "tomorrow", so the
+# gate self-invalidates after midnight.
+#
+# These commands are Linux-only (mkdir, echo, rm). Home Assistant OS uses
+# Alpine Linux -- fine for HAOS/Supervised/Container. On Windows HA Core
+# installs (rare) these will fail; the fallback scan_interval still runs.
+# ---------------------------------------------------------------------------
+shell_command:
+  opcom_write_gate: >-
+    mkdir -p /config/packages/opcom/scripts/opcom_log_cache &&
+    echo "{{ date }}" > /config/packages/opcom/scripts/opcom_log_cache/.opcom_have_tomorrow
+
+  opcom_clear_gate: >-
+    rm -f /config/packages/opcom/scripts/opcom_log_cache/.opcom_have_tomorrow
+
+  # Append a one-liner to today's fetch pipeline log. Used by the automations
+  # below to trace WHY a fetch was (or wasn't) initiated. The probe script
+  # itself writes success/error lines via its own log_fetch() function.
+  # Called as: shell_command.opcom_raw_fetch_log  with data: line: "..."
+  opcom_raw_fetch_log: >-
+    mkdir -p /config/packages/opcom/scripts/opcom_log_cache &&
+    echo "$(date +%H:%M:%S) {{ line }}" >>
+    "/config/packages/opcom/scripts/opcom_log_cache/opcom_fetch_$(date +%Y-%m-%d).log"
+
+
+# ---------------------------------------------------------------------------
+# Automations: smart polling + gate sync
+# ---------------------------------------------------------------------------
+automation:
+  # -------------------------------------------------------------------------
+  # SMART POLL: refresh sensor.opcom_raw_data on the recalc-interval cadence,
+  # BUT only when we don't yet have tomorrow's prices.
+  # -------------------------------------------------------------------------
+  - id: opcom_raw_smart_poll
+    alias: "OPCOM Raw - Smart Poll"
+    description: >-
+      Polls OPCOM at every opcom_fetch_interval_min boundary while tomorrow's
+      data is missing. Skips silently once tomorrow_prices are latched,
+      resumes after midnight when the latch is cleared.
+    mode: single
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      # Only fire on the configured fetch-interval boundary (default 30 min -> :00 & :30)
+      - condition: template
+        value_template: >-
+          {% set interval = states('input_number.opcom_fetch_interval_min') | int(30) %}
+          {{ (now().minute % interval) == 0 }}
+      # Skip if we already have tomorrow's prices latched
+      - condition: template
+        value_template: >-
+          {{ not is_state('sensor.opcom_tomorrow_available', 'True') }}
+    action:
+      # Trace: log why smart poll fired (interval boundary hit + tomorrow missing)
+      - service: shell_command.opcom_raw_fetch_log
+        data:
+          line: >-
+            smart_poll fired (interval={{ states('input_number.opcom_fetch_interval_min') }}min,
+            tomorrow_available={{ states('sensor.opcom_tomorrow_available') }})
+      # Announce that we're about to hit the network (drives the "reading now"
+      # banner in the debug dashboard via sensor.opcom_fetch_activity).
+      - event: opcom_fetch_started
+        event_data:
+          source: smart_poll
+          interval_min: "{{ states('input_number.opcom_fetch_interval_min') }}"
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_raw_data
+      # Trace: log the outcome after ~5 s so curl has time to complete
+      - delay: "00:00:05"
+      - service: shell_command.opcom_raw_fetch_log
+        data:
+          line: >-
+            smart_poll -> raw_data updated (date={{ states('sensor.opcom_raw_data') }})
+
+  # -------------------------------------------------------------------------
+  # GATE SYNC ON: tomorrow_prices became available -> write gate file so the
+  # standalone probe stops hitting the network too.
+  # -------------------------------------------------------------------------
+  - id: opcom_gate_sync_on
+    alias: "OPCOM - Gate Sync (tomorrow available)"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: sensor.opcom_tomorrow_available
+        to: "True"
+    action:
+      - service: shell_command.opcom_write_gate
+        data:
+          date: "{{ state_attr('sensor.opcom_prices', 'tomorrow_date') }}"
+      - service: shell_command.opcom_raw_fetch_log
+        data:
+          line: >-
+            gate_write: tomorrow={{ state_attr('sensor.opcom_prices', 'tomorrow_date') }}
+            (polling will be paused until midnight)
+
+  # -------------------------------------------------------------------------
+  # GATE SYNC OFF: at 00:02 (right after the midnight rotation at 00:01)
+  # clear the gate so the probe and smart-poll resume for the new "tomorrow".
+  # -------------------------------------------------------------------------
+  - id: opcom_gate_sync_off
+    alias: "OPCOM - Gate Sync (midnight clear)"
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:02:00"
+    action:
+      - service: shell_command.opcom_clear_gate
+      - service: shell_command.opcom_raw_fetch_log
+        data:
+          line: "midnight_bootstrap: gate cleared, forcing raw fetch for new day"
+      - event: opcom_fetch_started
+        event_data:
+          source: midnight_bootstrap
+      # Force one immediate poll to bootstrap today's data for the new day
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_raw_data
+      - delay: "00:00:05"
+      - service: shell_command.opcom_raw_fetch_log
+        data:
+          line: >-
+            midnight_bootstrap -> raw_data updated (date={{ states('sensor.opcom_raw_data') }})

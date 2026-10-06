@@ -1,0 +1,122 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Battery Energy Tracking
+# =============================================================================
+# Tracks energy injected to / consumed from grid and associated revenue/cost.
+# Source: sensor.solis_s6_eh3p_master_grid_power_net (W)
+#   negative = exporting to grid
+#   positive = importing from grid
+#
+# HA location: /config/packages/opcom/opcom_battery_tracking.yaml
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Template sensors
+# ---------------------------------------------------------------------------
+template:
+  - sensor:
+      # ---- Grid export power (positive W, 0 when importing) ----
+      - name: "OPCOM Grid Export Power"
+        unique_id: opcom_grid_export_power
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: >-
+          {% set net = states('sensor.solis_s6_eh3p_master_grid_power_net') | float(0) %}
+          {% if net < 0 %}
+            {{ net | abs | round(1) }}
+          {% else %}
+            0
+          {% endif %}
+
+      # ---- Grid import power (positive W, 0 when exporting) ----
+      - name: "OPCOM Grid Import Power"
+        unique_id: opcom_grid_import_power
+        unit_of_measurement: "W"
+        device_class: power
+        state_class: measurement
+        state: >-
+          {% set net = states('sensor.solis_s6_eh3p_master_grid_power_net') | float(0) %}
+          {% if net > 0 %}
+            {{ net | round(1) }}
+          {% else %}
+            0
+          {% endif %}
+
+      # ---- Daily revenue estimate (discharge) ----
+      - name: "OPCOM Battery Revenue Today"
+        unique_id: opcom_battery_revenue_today
+        unit_of_measurement: "lei"
+        state_class: total
+        icon: mdi:cash-plus
+        state: >-
+          {% set energy = states('sensor.opcom_battery_export_today') | float(0) %}
+          {% set avg_price = states('sensor.opcom_today_average') | float(0) %}
+          {{ (energy * avg_price / 1000) | round(2) }}
+
+      # ---- Daily cost estimate (charge from grid) ----
+      - name: "OPCOM Battery Cost Today"
+        unique_id: opcom_battery_cost_today
+        unit_of_measurement: "lei"
+        state_class: total
+        icon: mdi:cash-minus
+        state: >-
+          {% set energy = states('sensor.opcom_battery_import_today') | float(0) %}
+          {% set avg_price = states('sensor.opcom_today_average') | float(0) %}
+          {{ (energy * avg_price / 1000) | round(2) }}
+
+      # ---- Daily net profit (revenue - cost) ----
+      - name: "OPCOM Battery Profit Today"
+        unique_id: opcom_battery_profit_today
+        unit_of_measurement: "lei"
+        state_class: total
+        icon: mdi:cash-check
+        state: >-
+          {% set revenue = states('sensor.opcom_battery_revenue_today') | float(0) %}
+          {% set cost = states('sensor.opcom_battery_cost_today') | float(0) %}
+          {{ (revenue - cost) | round(2) }}
+
+# ---------------------------------------------------------------------------
+# Riemann sum integrations: W * h -> Wh, then unit_prefix: k -> kWh
+# ---------------------------------------------------------------------------
+sensor:
+  - platform: integration
+    source: sensor.opcom_grid_export_power
+    name: "OPCOM Grid Export Energy"
+    unique_id: opcom_grid_export_energy
+    unit_prefix: k
+    unit_time: h
+    method: left
+    round: 3
+
+  - platform: integration
+    source: sensor.opcom_grid_import_power
+    name: "OPCOM Grid Import Energy"
+    unique_id: opcom_grid_import_energy
+    unit_prefix: k
+    unit_time: h
+    method: left
+    round: 3
+
+# ---------------------------------------------------------------------------
+# Utility meters: daily counters (reset at midnight)
+# ---------------------------------------------------------------------------
+utility_meter:
+  opcom_battery_export_today:
+    source: sensor.opcom_grid_export_energy
+    name: "OPCOM Battery Export Today"
+    unique_id: opcom_battery_export_today
+    cycle: daily
+    periodically_resetting: false
+
+  opcom_battery_import_today:
+    source: sensor.opcom_grid_import_energy
+    name: "OPCOM Battery Import Today"
+    unique_id: opcom_battery_import_today
+    cycle: daily
+    periodically_resetting: false
+
+# ---------------------------------------------------------------------------
+# Recorder: recorded automatically by HA defaults.
+# ---------------------------------------------------------------------------

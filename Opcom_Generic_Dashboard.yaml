@@ -1,0 +1,1231 @@
+views:
+  - type: sections
+    title: OPCOM dynamic control
+    path: opcom-dynamic
+    sections:
+      - type: grid
+        cards:
+          - type: gauge
+            entity: sensor.batt_avg
+            needle: true
+            severity:
+              green: 60
+              yellow: 25
+              red: 0
+            name: BATT %
+          - type: vertical-stack
+            card_mod:
+              style: |
+                ha-card {
+                  background: var(--ha-card-background, var(--card-background-color, white));
+                  border-radius: var(--ha-card-border-radius, 12px);
+                  box-shadow: var(--ha-card-box-shadow, 0px 2px 1px -1px rgba(0,0,0,.2), 0px 1px 1px 0px rgba(0,0,0,.14), 0px 1px 3px 0px rgba(0,0,0,.12));
+                  overflow: hidden;
+                  width: 100%;
+                  max-width: 100%;
+                }
+                :host {
+                  width: 100% !important;
+                  max-width: 100% !important;
+                }
+            cards:
+              - type: markdown
+                content: >-
+                  {% set d = state_attr('sensor.opcom_schedule', 'discharge') %}
+                  {% set c = state_attr('sensor.opcom_schedule', 'charge') %} {%
+                  set ts = state_attr('sensor.opcom_schedule', 'timestamp') %}
+                  {% set cycle = state_attr('sensor.opcom_schedule', 'cycle') %}
+                  {% set soc = states('sensor.solis_s6_eh3p_master_battery_soc')
+                  %} {% set voltage =
+                  states('sensor.solis_s6_eh3p_master_battery_voltage') %} {%
+                  set is_disch = states('sensor.opcom_is_discharging') %} {% set
+                  is_chrg = states('sensor.opcom_is_charging') %}
+                  {% set act = states('sensor.opcom_fetch_activity') %}
+                  {% set hlt = states('sensor.opcom_fetch_health') %}
+                  {% if act and act.startswith('READING') %}<font color="#F57F17"><b>&#128260; READING FROM OPCOM: {{ act | replace('READING ', '') }}</b></font>
+                  {%- elif hlt == 'OK_HAVE_TOMORROW' %}<font color="#4CAF50">&#10003; OPCOM: have tomorrow (polling paused)</font>
+                  {%- elif hlt == 'NEW_DAY' %}<font color="#4CAF50"><b>&#10003; OPCOM: new-day data just arrived</b></font>
+                  {%- elif hlt == 'OK_WAITING' %}<font color="#2196F3">&#8987; OPCOM: waiting for tomorrow's prices</font>
+                  {%- elif hlt == 'STALE' %}<font color="#FF9800"><b>&#9888; OPCOM: STALE (no fetch in > 2&times;interval)</b></font>
+                  {%- elif hlt == 'NO_TODAY' %}<font color="#FF9800"><b>&#9888; OPCOM: today's prices missing</b></font>
+                  {%- elif hlt == 'FETCH_ERROR' %}<font color="red"><b>&#10007; OPCOM: fetch error ({{ states('sensor.opcom_fetch_status') }})</b></font>
+                  {%- else %}<font color="#9E9E9E">OPCOM: {{ hlt }}</font>
+                  {%- endif %}
+
+                  **OPCOM Battery Schedule**
+
+                  Battery: {{ soc }}% | {{ voltage }}V | Last: {{ ts }} | Cycle:
+                  {{ cycle }} {% if is_disch == 'on' %}<font
+                  color="red">DISCHARGING NOW</font>{% endif %}{% if is_chrg ==
+                  'on' %}<font color="#9C27B0">CHARGING NOW</font>{% endif %}
+
+                  {% set auto_d = is_state('input_boolean.opcom_auto_discharge',
+                  'on') %} {% set auto_c =
+                  is_state('input_boolean.opcom_auto_charge', 'on') %} {% if
+                  auto_d %} <hr> <b><font color="#4CAF50">Discharge</font></b>{%
+                  if d and d.status == 'ok' %}{% for p in d.periods %}{% if
+                  p.enabled %}<br><font color="#4CAF50">P{{ p.slot }} ({{ p.day
+                  }}): {{ p.start }} - {{ p.end }} | {{ p.real_intervals }}
+                  slots{% if p.gap_intervals > 0 %} (+{{ p.gap_intervals }}
+                  gap){% endif %} | {{ p.kwh }} kWh | {{ p.money_lei }}
+                  lei</font>{% endif %}{% endfor %}<br><b><font
+                  color="#4CAF50">Total: {{ d.total_kwh }} kWh of {{
+                  d.usable_kwh }} | {{ (d.slots_scheduled * 15 / 60) | round(1)
+                  }}h ({{ d.slots_scheduled }}x15min) | Revenue: {{
+                  d.total_revenue_lei }} lei</font></b>{% elif d and d.status !=
+                  'disabled' %}<br>{{ d.status }}: {{ d.message | default('')
+                  }}{% else %}<br>Not calculated{% endif %} {% endif %}{% if
+                  auto_c %} <hr> <b><font color="#9C27B0">Charge</font></b>
+                  (target {{ (c.target_soc |
+                  default(states('input_number.opcom_charge_target_soc')))
+                  }}%){% if c and c.status == 'ok' %}{% for p in c.periods %}{%
+                  if p.enabled %}<br><font color="#9C27B0">P{{ p.slot }} ({{
+                  p.day }}): {{ p.start }} - {{ p.end }} | {{ p.real_intervals
+                  }} slots{% if p.gap_intervals > 0 %} (+{{ p.gap_intervals }}
+                  gap){% endif %} | {{ p.kwh }} kWh | {{ p.money_lei }}
+                  lei</font>{% endif %}{% endfor %}<br><b><font
+                  color="#9C27B0">Total: {{ c.total_kwh }} kWh of {{
+                  c.needed_kwh }} | {{ (c.slots_scheduled * 15 / 60) | round(1)
+                  }}h ({{ c.slots_scheduled }}x15min) | Cost: {{
+                  c.total_cost_lei }} lei</font></b>{% elif c and c.status !=
+                  'disabled' %}<br>{{ c.status }}: {{ c.message | default('')
+                  }}{% else %}<br>Not calculated{% endif %} {% endif %}
+                card_mod:
+                  style: |
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                      padding: 8px 16px 0 16px;
+                    }
+                    ha-markdown {
+                      padding: 0 !important;
+                    }
+              - type: entities
+                card_mod:
+                  style: |
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                    }
+                entities:
+                  - entity: input_boolean.opcom_auto_discharge
+                    name: Auto Discharge
+                  - entity: input_boolean.opcom_auto_charge
+                    name: Auto Charge
+                  - entity: input_boolean.opcom_notifications
+                    name: Notifications
+                  - type: button
+                    name: Recalculate Now
+                    icon: mdi:refresh
+                    action_name: Recalculate
+                    tap_action:
+                      action: call-service
+                      service: script.opcom_recalculate
+                  - type: button
+                    name: Fetch OPCOM Now
+                    icon: mdi:cloud-download-outline
+                    action_name: Fetch
+                    tap_action:
+                      action: call-service
+                      service: script.opcom_fetch_now
+                  - type: divider
+                  - entity: sensor.opcom_is_discharging
+                    name: Discharging Now
+                    icon: mdi:battery-arrow-down
+                  - entity: sensor.opcom_is_charging
+                    name: Charging Now
+                    icon: mdi:battery-arrow-up
+                  - entity: sensor.opcom_battery_export_today
+                    name: Energy Exported Today
+                    icon: mdi:transmission-tower-export
+                  - entity: sensor.opcom_battery_import_today
+                    name: Energy Imported Today
+                    icon: mdi:transmission-tower-import
+                  - entity: sensor.opcom_battery_cost_today
+                    name: Cost Today
+                    icon: mdi:cash-minus
+                  - entity: sensor.opcom_battery_profit_today
+                    name: Profit Today
+                    icon: mdi:cash-check
+      - type: grid
+        cards:
+          - type: vertical-stack
+            card_mod:
+              style: |
+                ha-card {
+                  background: var(--ha-card-background, var(--card-background-color, white));
+                  border-radius: var(--ha-card-border-radius, 12px);
+                  box-shadow: var(--ha-card-box-shadow, 0px 2px 1px -1px rgba(0,0,0,.2), 0px 1px 1px 0px rgba(0,0,0,.14), 0px 1px 3px 0px rgba(0,0,0,.12));
+                  overflow: hidden;
+                }
+            cards:
+              - type: markdown
+                content: '## OPCOM Battery Configuration'
+                card_mod:
+                  style: |
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                      padding: 8px 16px 0 16px;
+                    }
+                    ha-markdown {
+                      padding: 0 !important;
+                    }
+              - type: entities
+                card_mod:
+                  style: |
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                    }
+                entities:
+                  - type: section
+                    label: Battery
+                  - entity: input_number.opcom_battery_capacity_ah
+                    name: Battery Capacity (Ah)
+                  - type: section
+                    label: Discharge
+                  - entity: input_number.opcom_battery_min_soc
+                    name: Min SoC (%)
+                  - entity: input_number.opcom_battery_max_discharge_a
+                    name: Max Discharge (A)
+                  - entity: input_number.opcom_min_price_threshold
+                    name: Min Price to Discharge (lei/MWh)
+                  - type: section
+                    label: Charge
+                  - entity: input_number.opcom_charge_target_soc
+                    name: Target SoC (%)
+                  - entity: input_number.opcom_max_charge_current_a
+                    name: Max Charge Current (A)
+                  - entity: input_number.opcom_max_charge_price
+                    name: Max Price to Charge (lei/MWh)
+                  - type: section
+                    label: Common
+                  - entity: input_datetime.opcom_cycle_start_time
+                    name: Cycle Start Time
+                  - entity: input_number.opcom_recalc_interval_min
+                    name: Recalc Interval (min)
+                  - entity: input_number.opcom_fetch_interval_min
+                    name: OPCOM Fetch Interval (min)
+      - cards:
+          - type: markdown
+            content: '## OPCOM Gross Money'
+          - type: horizontal-stack
+            cards:
+              - type: button
+                show_name: false
+                show_icon: true
+                icon: mdi:chevron-left
+                tap_action:
+                  action: call-service
+                  service: script.opcom_gross_money_shift_day
+                  service_data:
+                    offset: -1
+              - type: entity
+                entity: input_datetime.opcom_gross_money_day
+                name: ' '
+                icon: mdi:calendar
+              - type: button
+                show_name: false
+                show_icon: true
+                icon: mdi:chevron-right
+                tap_action:
+                  action: call-service
+                  service: script.opcom_gross_money_shift_day
+                  service_data:
+                    offset: 1
+          - type: markdown
+            content: '### Day report — {{ states(''sensor.opcom_gross_money_day'') }}'
+          - type: glance
+            title: Energy
+            columns: 2
+            show_state: true
+            entities:
+              - entity: sensor.opcom_gross_money_export_kwh
+                name: Export
+              - entity: sensor.opcom_gross_money_import_kwh
+                name: Import
+          - type: glance
+            title: Money
+            columns: 3
+            show_state: true
+            entities:
+              - entity: sensor.opcom_gross_money_revenue
+                name: Revenue
+              - entity: sensor.opcom_gross_money_cost
+                name: Cost
+              - entity: sensor.opcom_gross_money_net
+                name: NET
+          - type: markdown
+            content: >
+              ### Month report — {{ states('sensor.opcom_gross_money_month') }}
+              ({{ state_attr('sensor.opcom_gross_money_raw',
+              'month_days_counted') }} day(s))
+          - type: glance
+            title: Energy (month)
+            columns: 2
+            show_state: true
+            entities:
+              - entity: sensor.opcom_gross_money_month_export_kwh
+                name: Export
+              - entity: sensor.opcom_gross_money_month_import_kwh
+                name: Import
+          - type: glance
+            title: Money (month)
+            columns: 3
+            show_state: true
+            entities:
+              - entity: sensor.opcom_gross_money_month_revenue
+                name: Revenue
+              - entity: sensor.opcom_gross_money_month_cost
+                name: Cost
+              - entity: sensor.opcom_gross_money_month_net
+                name: NET
+    cards: []
+    max_columns: 4
+    header: {}
+  - type: panel
+    path: opcon-dynamic-v2
+    title: OPCON Dynamic View
+    cards:
+      - type: vertical-stack
+        card_mod:
+          style: |
+            ha-card {
+              background: var(--ha-card-background, var(--card-background-color, white));
+              border-radius: var(--ha-card-border-radius, 12px);
+              box-shadow: var(--ha-card-box-shadow, 0px 2px 1px -1px rgba(0,0,0,.2), 0px 1px 1px 0px rgba(0,0,0,.14), 0px 1px 3px 0px rgba(0,0,0,.12));
+              overflow: hidden;
+              width: 100%;
+              max-width: 100%;
+            }
+            :host {
+              width: 100% !important;
+              max-width: 100% !important;
+            }
+        cards:
+          - type: markdown
+            content: >-
+              ## OPCOM Electricity Prices (PZU 15-min)
+
+              <span style="font-size:1.8em;font-weight:bold">{{
+              states('sensor.opcom_current_price_kwh') }}</span> <span
+              style="font-size:0.9em">lei/kWh</span> &emsp; <font
+              color="#2196F3">&#9660; {{ (states('sensor.opcom_today_min') |
+              float / 1000) | round(3) }} &#9650; {{
+              (states('sensor.opcom_today_max') | float / 1000) | round(3)
+              }}</font> {% if states('sensor.opcom_tomorrow_available') ==
+              'True' %} &emsp; <font color="#FF9800">&#9660; {{
+              (states('sensor.opcom_tomorrow_min') | float / 1000) | round(3) }}
+              &#9650; {{ (states('sensor.opcom_tomorrow_max') | float / 1000) |
+              round(3) }}</font> {% endif %} {% set disch =
+              state_attr('sensor.opcom_schedule', 'discharge') %} {% if
+              is_state('input_boolean.opcom_auto_discharge', 'on') and disch and
+              disch.total_revenue_lei is defined %} &emsp; <font
+              color="#4CAF50">&#9889; ~{{ disch.total_revenue_lei }} lei</font>
+              {% endif %}
+            card_mod:
+              style: |
+                ha-card {
+                  box-shadow: none;
+                  border: none;
+                  background: none;
+                  padding: 8px 16px 0 16px;
+                  margin-bottom: -16px;
+                }
+                ha-markdown {
+                  padding: 0 !important;
+                }
+          - type: custom:apexcharts-card
+            card_mod:
+              style: |
+                ha-card {
+                  box-shadow: none;
+                  border: none;
+                  background: none;
+                }
+            header:
+              show: false
+            graph_span: 48h
+            span:
+              start: day
+            now:
+              show: true
+              label: Now
+              color: red
+            yaxis:
+              - id: price
+                decimals: 0
+                apex_config:
+                  title:
+                    text: lei/MWh
+            apex_config:
+              chart:
+                height: 350
+              stroke:
+                curve: stepline
+              tooltip:
+                x:
+                  format: dd MMM HH:mm
+              legend:
+                show: true
+            series:
+              - entity: sensor.opcom_prices
+                name: Today
+                yaxis_id: price
+                color: '#2196F3'
+                stroke_width: 2
+                type: area
+                opacity: 0.1
+                show:
+                  legend_value: false
+                data_generator: >
+                  const today = entity.attributes.today_date;
+
+                  let prices = entity.attributes.today_prices;
+
+                  if (typeof prices === 'string') {
+                    try { prices = JSON.parse(prices); } catch(e) { return []; }
+                  }
+
+                  if (!prices || !Array.isArray(prices) || prices.length === 0)
+                  return [];
+
+                  const data = prices.map((price, i) => {
+                    const h = Math.floor(i / 4);
+                    const m = (i % 4) * 15;
+                    const ts = new Date(today + 'T' + String(h).padStart(2,'0') + ':' +
+                               String(m).padStart(2,'0') + ':00').getTime();
+                    return [ts, price];
+                  });
+
+                  // Extend last interval (23:45) to midnight, then cut
+
+                  const lastPrice = prices[prices.length - 1];
+
+                  data.push([new Date(today + 'T23:59:59').getTime(),
+                  lastPrice]);
+
+                  data.push([new Date(today + 'T23:59:59').getTime() + 1,
+                  null]);
+
+                  return data;
+              - entity: sensor.opcom_prices
+                name: Tomorrow
+                yaxis_id: price
+                color: '#FF9800'
+                stroke_width: 2
+                type: area
+                opacity: 0.1
+                show:
+                  legend_value: false
+                data_generator: >
+                  const tomorrow = entity.attributes.tomorrow_date;
+
+                  let prices = entity.attributes.tomorrow_prices;
+
+                  if (typeof prices === 'string') {
+                    try { prices = JSON.parse(prices); } catch(e) { return []; }
+                  }
+
+                  if (!prices || !Array.isArray(prices) || prices.length === 0)
+                  return [];
+
+                  return prices.map((price, i) => {
+                    const h = Math.floor(i / 4);
+                    const m = (i % 4) * 15;
+                    const ts = new Date(tomorrow + 'T' + String(h).padStart(2,'0') + ':' +
+                               String(m).padStart(2,'0') + ':00').getTime();
+                    return [ts, price];
+                  });
+              - entity: sensor.opcom_schedule
+                name: Discharge
+                yaxis_id: price
+                color: '#4CAF50'
+                stroke_width: 1
+                type: area
+                opacity: 0.35
+                curve: stepline
+                show:
+                  legend_value: false
+                data_generator: >
+                  const schedule = entity.attributes;
+
+                  const autoOn =
+                  hass.states['input_boolean.opcom_auto_discharge']?.state ===
+                  'on';
+
+                  if (!autoOn || !schedule || !schedule.discharge ||
+                  schedule.discharge.status !== 'ok') return [];
+
+                  const periods = schedule.discharge.periods || [];
+
+                  const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                  if (!pricesEntity) return [];
+
+                  const todayDate = pricesEntity.attributes.today_date || '';
+
+                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                  '';
+
+                  let todayPrices = pricesEntity.attributes.today_prices;
+
+                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                  if (typeof todayPrices === 'string') { try { todayPrices =
+                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                  []; } }
+
+                  if (!todayPrices) todayPrices = [];
+
+                  if (!tomorrowPrices) tomorrowPrices = [];
+
+                  const now = Date.now();
+
+                  const data = [];
+
+                  for (const period of periods) {
+                    if (!period.enabled || !period.start || !period.end) continue;
+                    const [sh, sm] = period.start.split(':').map(Number);
+                    const [eh, em] = period.end.split(':').map(Number);
+                    const startIdx = sh * 4 + Math.floor(sm / 15);
+                    const endIdx = eh * 4 + Math.floor(em / 15);
+                    const day = period.day || 'today';
+                    const isTomorrow = day.includes('tomorrow');
+                    const date = isTomorrow ? tomorrowDate : todayDate;
+                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                    if (!date || !prices || prices.length === 0) continue;
+                    let hasData = false;
+                    for (let i = startIdx; i < endIdx && i < 96; i++) {
+                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                      const slotEnd = ts + 15 * 60 * 1000;
+                      if (slotEnd <= now) continue;
+                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                      data.push([ts, prices[i] || 0]);
+                    }
+                    if (hasData) {
+                      const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
+                      if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
+                      data.push([Math.max(endTs, now) + 1, null]);
+                    }
+                  }
+
+                  return data;
+              - entity: sensor.opcom_schedule
+                name: Discharged
+                yaxis_id: price
+                color: '#2E7D32'
+                stroke_width: 2
+                type: area
+                opacity: 0.5
+                curve: stepline
+                show:
+                  legend_value: false
+                data_generator: >
+                  const schedule = entity.attributes;
+
+                  const autoOn =
+                  hass.states['input_boolean.opcom_auto_discharge']?.state ===
+                  'on';
+
+                  if (!autoOn || !schedule || !schedule.discharge ||
+                  schedule.discharge.status !== 'ok') return [];
+
+                  const periods = schedule.discharge.periods || [];
+
+                  const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                  if (!pricesEntity) return [];
+
+                  const todayDate = pricesEntity.attributes.today_date || '';
+
+                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                  '';
+
+                  let todayPrices = pricesEntity.attributes.today_prices;
+
+                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                  if (typeof todayPrices === 'string') { try { todayPrices =
+                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                  []; } }
+
+                  if (!todayPrices) todayPrices = [];
+
+                  if (!tomorrowPrices) tomorrowPrices = [];
+
+                  const now = Date.now();
+
+                  const data = [];
+
+                  for (const period of periods) {
+                    if (!period.enabled || !period.start || !period.end) continue;
+                    const [sh, sm] = period.start.split(':').map(Number);
+                    const [eh, em] = period.end.split(':').map(Number);
+                    const startIdx = sh * 4 + Math.floor(sm / 15);
+                    const endIdx = eh * 4 + Math.floor(em / 15);
+                    const day = period.day || 'today';
+                    const isTomorrow = day.includes('tomorrow');
+                    const date = isTomorrow ? tomorrowDate : todayDate;
+                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                    if (!date || !prices || prices.length === 0) continue;
+                    let hasData = false;
+                    for (let i = startIdx; i < endIdx && i < 96; i++) {
+                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                      const slotEnd = ts + 15 * 60 * 1000;
+                      if (slotEnd > now) continue;
+                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                      data.push([ts, prices[i] || 0]);
+                    }
+                    if (hasData) {
+                      const lastPastSlotEnd = Math.min(new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime(), now);
+                      data.push([lastPastSlotEnd, data[data.length - 1][1]]);
+                      data.push([lastPastSlotEnd + 1, null]);
+                    }
+                  }
+
+                  return data;
+              - entity: sensor.opcom_schedule
+                name: Charge
+                yaxis_id: price
+                color: '#9C27B0'
+                stroke_width: 1
+                type: area
+                opacity: 0.35
+                curve: stepline
+                show:
+                  legend_value: false
+                data_generator: >
+                  const schedule = entity.attributes;
+
+                  const autoOn =
+                  hass.states['input_boolean.opcom_auto_charge']?.state ===
+                  'on';
+
+                  if (!autoOn || !schedule || !schedule.charge ||
+                  schedule.charge.status !== 'ok') return [];
+
+                  const periods = schedule.charge.periods || [];
+
+                  const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                  if (!pricesEntity) return [];
+
+                  const todayDate = pricesEntity.attributes.today_date || '';
+
+                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                  '';
+
+                  let todayPrices = pricesEntity.attributes.today_prices;
+
+                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                  if (typeof todayPrices === 'string') { try { todayPrices =
+                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                  []; } }
+
+                  if (!todayPrices) todayPrices = [];
+
+                  if (!tomorrowPrices) tomorrowPrices = [];
+
+                  const now = Date.now();
+
+                  const data = [];
+
+                  for (const period of periods) {
+                    if (!period.enabled || !period.start || !period.end) continue;
+                    const [sh, sm] = period.start.split(':').map(Number);
+                    const [eh, em] = period.end.split(':').map(Number);
+                    const startIdx = sh * 4 + Math.floor(sm / 15);
+                    const endIdx = eh * 4 + Math.floor(em / 15);
+                    const day = period.day || 'today';
+                    const isTomorrow = day.includes('tomorrow');
+                    const date = isTomorrow ? tomorrowDate : todayDate;
+                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                    if (!date || !prices || prices.length === 0) continue;
+                    let hasData = false;
+                    for (let i = startIdx; i < endIdx && i < 96; i++) {
+                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                      const slotEnd = ts + 15 * 60 * 1000;
+                      if (slotEnd <= now) continue;
+                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                      data.push([ts, prices[i] || 0]);
+                    }
+                    if (hasData) {
+                      const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
+                      if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
+                      data.push([Math.max(endTs, now) + 1, null]);
+                    }
+                  }
+
+                  return data;
+              - entity: sensor.opcom_schedule
+                name: Charged
+                yaxis_id: price
+                color: '#6A1B9A'
+                stroke_width: 2
+                type: area
+                opacity: 0.5
+                curve: stepline
+                show:
+                  legend_value: false
+                data_generator: >
+                  const schedule = entity.attributes;
+
+                  const autoOn =
+                  hass.states['input_boolean.opcom_auto_charge']?.state ===
+                  'on';
+
+                  if (!autoOn || !schedule || !schedule.charge ||
+                  schedule.charge.status !== 'ok') return [];
+
+                  const periods = schedule.charge.periods || [];
+
+                  const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                  if (!pricesEntity) return [];
+
+                  const todayDate = pricesEntity.attributes.today_date || '';
+
+                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                  '';
+
+                  let todayPrices = pricesEntity.attributes.today_prices;
+
+                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                  if (typeof todayPrices === 'string') { try { todayPrices =
+                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                  []; } }
+
+                  if (!todayPrices) todayPrices = [];
+
+                  if (!tomorrowPrices) tomorrowPrices = [];
+
+                  const now = Date.now();
+
+                  const data = [];
+
+                  for (const period of periods) {
+                    if (!period.enabled || !period.start || !period.end) continue;
+                    const [sh, sm] = period.start.split(':').map(Number);
+                    const [eh, em] = period.end.split(':').map(Number);
+                    const startIdx = sh * 4 + Math.floor(sm / 15);
+                    const endIdx = eh * 4 + Math.floor(em / 15);
+                    const day = period.day || 'today';
+                    const isTomorrow = day.includes('tomorrow');
+                    const date = isTomorrow ? tomorrowDate : todayDate;
+                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                    if (!date || !prices || prices.length === 0) continue;
+                    let hasData = false;
+                    for (let i = startIdx; i < endIdx && i < 96; i++) {
+                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                      const slotEnd = ts + 15 * 60 * 1000;
+                      if (slotEnd > now) continue;
+                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                      data.push([ts, prices[i] || 0]);
+                    }
+                    if (hasData) {
+                      const lastPastSlotEnd = Math.min(new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime(), now);
+                      data.push([lastPastSlotEnd, data[data.length - 1][1]]);
+                      data.push([lastPastSlotEnd + 1, null]);
+                    }
+                  }
+
+                  return data;
+  - cards:
+      # -----------------------------------------------------------------------
+      # OPCOM fetch: live "reading now" banner (only visible during a fetch)
+      # -----------------------------------------------------------------------
+      # Uses binary_sensor.opcom_is_fetching (defined in opcom_debug.yaml)
+      # because Lovelace's built-in conditional card supports only entity-state
+      # equality, not template conditions.
+      - type: conditional
+        conditions:
+          - entity: binary_sensor.opcom_is_fetching
+            state: "on"
+        card:
+          type: markdown
+          content: >-
+            <div style="background:#FFF59D;color:#000;padding:10px 14px;border-radius:6px;border-left:6px solid #F57F17;">
+            <b>&#128260; READING FROM OPCOM&hellip;</b>
+            &nbsp; source: <b>{{ state_attr('binary_sensor.opcom_is_fetching', 'source') or '--' }}</b>
+            &nbsp;|&nbsp; started: <b>{{ state_attr('binary_sensor.opcom_is_fetching', 'started_at') or '--' }}</b>
+            &nbsp;|&nbsp; elapsed:
+            {%- set s = state_attr('binary_sensor.opcom_is_fetching', 'started_at') %}
+            {%- if s %} <b>{{ (as_timestamp(now()) - as_timestamp(s)) | round(1) }}s</b>
+            {%- else %} <b>--</b>{% endif %}
+            </div>
+
+      # -----------------------------------------------------------------------
+      # OPCOM fetch: consolidated health + last activity + intervals
+      # -----------------------------------------------------------------------
+      - type: markdown
+        title: "OPCOM Fetch Health"
+        content: >-
+          ### OPCOM Fetch Status
+
+          **Health:**
+          {% set h = states('sensor.opcom_fetch_health') %}
+          {% if h == 'OK_HAVE_TOMORROW' %}<font color="#4CAF50"><b>{{ h }}</b></font> &mdash; polling paused, we have tomorrow
+          {%- elif h == 'NEW_DAY' %}<font color="#4CAF50"><b>{{ h }}</b></font> &mdash; fresh data just arrived
+          {%- elif h == 'OK_WAITING' %}<font color="#2196F3"><b>{{ h }}</b></font> &mdash; waiting for tomorrow's publication
+          {%- elif h == 'STALE' %}<font color="#FF9800"><b>{{ h }}</b></font> &mdash; no fresh fetch in > 2&times;fetch_interval
+          {%- elif h == 'NO_TODAY' %}<font color="#FF9800"><b>{{ h }}</b></font> &mdash; today's prices missing!
+          {%- elif h == 'FETCH_ERROR' %}<font color="red"><b>{{ h }}</b></font> &mdash; probe reports failure
+          {%- elif h == 'INIT' %}<font color="#9E9E9E">{{ h }}</font> &mdash; sensors not yet populated
+          {%- else %}{{ h }}
+          {%- endif %}
+
+          **Today:** {{ state_attr('sensor.opcom_fetch_health', 'today_date_expected') }}
+          &rarr; {% if state_attr('sensor.opcom_fetch_health', 'today_available') == True or state_attr('sensor.opcom_fetch_health', 'today_available') == 'True' %}<font color="#4CAF50">latched</font>{% else %}<font color="red">missing</font>{% endif %}
+          &nbsp;|&nbsp;
+          **Tomorrow:** {{ state_attr('sensor.opcom_fetch_health', 'tomorrow_date_expected') }}
+          &rarr; {% if is_state('sensor.opcom_tomorrow_available', 'True') %}<font color="#4CAF50">latched</font>{% else %}<font color="#9E9E9E">not yet</font>{% endif %}
+
+          **OPCOM fetch:** every {{ states('input_number.opcom_fetch_interval_min') }} min
+          &mdash; {% if state_attr('sensor.opcom_fetch_health', 'polling_paused') %}<b>paused</b> (have tomorrow){% else %}<b>active</b>{% endif %}
+          &nbsp;|&nbsp;
+          **Battery recalc:** every {{ states('input_number.opcom_recalc_interval_min') }} min
+          &nbsp;|&nbsp;
+          **Raw data age:** {{ (state_attr('sensor.opcom_fetch_health', 'raw_data_age_s') | int(0)) // 60 }} min
+
+          **Last probe:**
+          {% set fs = states('sensor.opcom_fetch_status') %}
+          {% if fs.startswith('NEW_DAY') %}<font color="#4CAF50"><b>{{ fs }}</b></font>
+          {%- elif fs.startswith('SAME_DATA') %}<font color="#2196F3">{{ fs }}</font>
+          {%- elif fs.startswith('SKIPPED_HAVE_TOMORROW') %}<font color="#4CAF50">{{ fs }}</font>
+          {%- elif fs.startswith('NETWORK_DOWN') or fs.startswith('OPCOM_UNREACHABLE') or fs.startswith('PARSE_ERROR') %}<font color="red"><b>{{ fs }}</b></font>
+          {%- else %}{{ fs }}
+          {%- endif %}
+          &nbsp;|&nbsp;
+          **Fetch activity:**
+          {% set a = states('sensor.opcom_fetch_activity') %}
+          {% if a.startswith('READING') %}<font color="#F57F17"><b>&#128260; {{ a }}</b></font>
+          {%- elif a.startswith('OK') %}<font color="#4CAF50">&#10003; {{ a }}</font>
+          {%- elif a.startswith('SKIPPED') %}<font color="#2196F3">{{ a }}</font>
+          {%- elif a.startswith('ERROR') %}<font color="red"><b>&#10007; {{ a }}</b></font>
+          {%- else %}<font color="#9E9E9E">{{ a }}</font>
+          {%- endif %}
+          &nbsp;|&nbsp;
+          **Last duration:** {{ state_attr('sensor.opcom_fetch_activity', 'duration_s') | default(0) }} s
+
+          **OPCOM raw data date:** {{ states('sensor.opcom_raw_data') }}
+          &nbsp;|&nbsp;
+          **Schedule timestamp:** {{ states('sensor.opcom_schedule') }}
+
+      # -----------------------------------------------------------------------
+      # OPCOM fetch: manual controls (Fetch Now / Recalc Now / refresh helpers)
+      # -----------------------------------------------------------------------
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Recalculate Now
+            icon: mdi:calculator-variant
+            tap_action:
+              action: call-service
+              service: script.opcom_recalculate
+          - type: button
+            name: Fetch OPCOM Now
+            icon: mdi:cloud-download-outline
+            tap_action:
+              action: call-service
+              service: script.opcom_fetch_now
+          - type: button
+            name: Refresh Schedule
+            icon: mdi:refresh-circle
+            tap_action:
+              action: call-service
+              service: homeassistant.update_entity
+              data:
+                entity_id: sensor.opcom_schedule
+          - type: button
+            name: Refresh Health
+            icon: mdi:heart-pulse
+            tap_action:
+              action: call-service
+              service: homeassistant.update_entity
+              data:
+                entity_id: sensor.opcom_fetch_health
+
+      # -----------------------------------------------------------------------
+      # OPCOM fetch: last 24h history of activity / probe / health states
+      # -----------------------------------------------------------------------
+      - type: history-graph
+        title: "OPCOM Fetch Activity (last 24h)"
+        hours_to_show: 24
+        refresh_interval: 30
+        entities:
+          - entity: sensor.opcom_fetch_activity
+            name: Activity
+          - entity: sensor.opcom_fetch_status
+            name: Probe result
+          - entity: sensor.opcom_fetch_health
+            name: Health
+
+      # -----------------------------------------------------------------------
+      # OPCOM fetch log: rolling tail of today's fetch pipeline trace file.
+      # Success lines are compact (one line). Errors expand to a verbose
+      # multi-line block with DNS check, TCP check, HTTP code, timing, and
+      # the last-successful-fetch timestamp -- useful when diagnosing "why
+      # can't HA reach OPCOM right now?" while the browser works fine.
+      #
+      # State = "N lines" (number of lines in today's fetch log)
+      # Attribute `content` = last 40 lines of the file
+      # Full history on disk: /config/packages/opcom/scripts/opcom_log_cache/
+      #                       opcom_fetch_YYYY-MM-DD.log (30-day retention)
+      # -----------------------------------------------------------------------
+      - type: markdown
+        title: "OPCOM Fetch Log (today, last 40 lines)"
+        content: |
+          <pre style="font-size:0.85em;line-height:1.35em;white-space:pre-wrap;background:#1e1e1e;color:#d4d4d4;padding:10px;border-radius:4px;max-height:400px;overflow:auto;">
+          {{ state_attr('sensor.opcom_fetch_log', 'content') | default('(fetch log not yet available)') | replace('\\n', '\n') }}
+          </pre>
+          <div style="font-size:0.75em;color:#888;margin-top:4px;">
+          Total lines today: {{ states('sensor.opcom_fetch_log') }}
+          &nbsp;|&nbsp; Full history: /config/packages/opcom/scripts/opcom_log_cache/
+          </div>
+
+      - type: entities
+        title: Discharge Slots
+        show_header_toggle: false
+        state_color: true
+        card_mod:
+          style:
+            hui-generic-entity-row $: |
+              .info, .info.pointer {
+                flex: 0 0 44px !important;
+                min-width: 44px !important;
+                max-width: 44px !important;
+                margin-left: -6px !important;
+              }
+            multiple-entity-row$: |
+              .entities-row {
+                justify-content: flex-end !important;
+                gap: 14px !important;
+              }
+              .entity {
+                min-width: 64px !important;
+                width: 64px !important;
+                text-align: center !important;
+              }
+        entities:
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_1_2
+            name: S1
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_2_2
+            name: S2
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_2
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_2
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_3_2
+            name: S3
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_3
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_3
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_4_2
+            name: S4
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_4
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_4
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_5_2
+            name: S5
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_5
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_5
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_discharge_period_6_2
+            name: S6
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-up
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_6
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_6
+                name: SoC
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
+                name: Start
+              - entity: >-
+                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
+                name: End
+      - type: entities
+        title: Charge Slots
+        show_header_toggle: false
+        state_color: true
+        card_mod:
+          style:
+            hui-generic-entity-row $: |
+              .info, .info.pointer {
+                flex: 0 0 44px !important;
+                min-width: 44px !important;
+                max-width: 44px !important;
+                margin-left: -6px !important;
+              }
+            multiple-entity-row$: |
+              .entities-row {
+                justify-content: flex-end !important;
+                gap: 14px !important;
+              }
+              .entity {
+                min-width: 64px !important;
+                width: 64px !important;
+                text-align: center !important;
+              }
+        entities:
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_1_2
+            name: S1
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_2_2
+            name: S2
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_2
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_2
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_3_2
+            name: S3
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_3
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_3
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_4_2
+            name: S4
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_4
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_4
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_5_2
+            name: S5
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_5
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_5
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
+                name: End
+          - type: custom:multiple-entity-row
+            entity: switch.grid_time_of_use_charging_period_6_2
+            name: S6
+            show_state: false
+            toggle: true
+            icon: mdi:battery-arrow-down
+            entities:
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_6
+                name: A
+              - entity: >-
+                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_6
+                name: SoC
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
+                name: Start
+              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6
+                name: End
+      - type: logbook
+        title: Action Log (live, most recent first)
+        hours_to_show: 24
+        entities:
+          - sensor.opcom_last_action
+          - sensor.opcom_fetch_health
+          - sensor.opcom_fetch_status
+          - sensor.opcom_fetch_activity
+          - sensor.opcom_fetch_log
+          - binary_sensor.opcom_is_fetching
+          - sensor.opcom_raw_data
+          - sensor.opcom_schedule
+          - script.opcom_recalculate
+          - script.opcom_fetch_now
+          - sensor.opcom_is_discharging
+          - sensor.opcom_is_charging
+          - input_boolean.opcom_auto_discharge
+          - input_boolean.opcom_auto_charge
+          - switch.grid_time_of_use_discharge_period_1_2
+          - switch.grid_time_of_use_discharge_period_2_2
+          - switch.grid_time_of_use_discharge_period_3_2
+          - switch.grid_time_of_use_discharge_period_4_2
+          - switch.grid_time_of_use_discharge_period_5_2
+          - switch.grid_time_of_use_discharge_period_6_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
+          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
+          - switch.grid_time_of_use_charging_period_1_2
+          - switch.grid_time_of_use_charging_period_2_2
+          - switch.grid_time_of_use_charging_period_3_2
+          - switch.grid_time_of_use_charging_period_4_2
+          - switch.grid_time_of_use_charging_period_5_2
+          - switch.grid_time_of_use_charging_period_6_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
+          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6
+    type: masonry
+    title: OPCOM Status/Debug
+    path: opcom-status
+    icon: mdi:tools

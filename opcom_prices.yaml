@@ -1,0 +1,219 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Price Sensors
+# =============================================================================
+# Trigger-based template sensors that:
+#   - Latch today/tomorrow prices from the raw data sensor
+#   - Rotate at midnight (tomorrow becomes today, tomorrow cleared)
+#   - Derive current price, average, min, max from today's data
+#
+# Result:
+#   sensor.opcom_prices              -> attr: today_prices, tomorrow_prices
+#   sensor.opcom_current_price       -> current 15-min interval price
+#   sensor.opcom_today_average       -> average of 96 prices
+#   sensor.opcom_today_min           -> lowest price of the day
+#   sensor.opcom_today_max           -> highest price of the day
+#   sensor.opcom_tomorrow_available  -> True / False
+#
+# HA location: /config/packages/opcom/opcom_prices.yaml
+# =============================================================================
+
+template:
+  - trigger:
+      - platform: state
+        entity_id: sensor.opcom_raw_data
+        id: feed_update
+      - platform: time
+        at: "00:01:00"
+        id: midnight
+      # Update every 15 min so current price tracks the right interval
+      # and the recorder captures a data point per interval
+      - platform: time_pattern
+        minutes: "/15"
+        id: interval_tick
+    sensor:
+      # ---- Main sensor: holds today + tomorrow price arrays ----
+      - name: "OPCOM Prices"
+        unique_id: opcom_prices
+        state: >-
+          {{ now().isoformat() }}
+        attributes:
+          today_date: >-
+            {{ now().strftime('%Y-%m-%d') }}
+          tomorrow_date: >-
+            {{ (now() + timedelta(days=1)).strftime('%Y-%m-%d') }}
+          today_prices: >-
+            {% set feed_date = states('sensor.opcom_raw_data') %}
+            {% set today = now().strftime('%Y-%m-%d') %}
+            {% set prices = state_attr('sensor.opcom_raw_data', 'prices') | default([], true) %}
+            {% if trigger.id == 'midnight' %}
+              {% set old_tomorrow = this.attributes.get('tomorrow_prices', '[]') %}
+              {{ old_tomorrow }}
+            {% elif trigger.id == 'interval_tick' %}
+              {% set existing = this.attributes.get('today_prices', '[]') %}
+              {{ existing }}
+            {% elif feed_date == today and prices | length > 0 %}
+              {{ prices }}
+            {% else %}
+              {% set existing = this.attributes.get('today_prices', '[]') %}
+              {{ existing }}
+            {% endif %}
+          tomorrow_prices: >-
+            {% set feed_date = states('sensor.opcom_raw_data') %}
+            {% set tomorrow = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+            {% set prices = state_attr('sensor.opcom_raw_data', 'prices') | default([], true) %}
+            {% if trigger.id == 'midnight' %}
+              []
+            {% elif trigger.id == 'interval_tick' %}
+              {% set existing = this.attributes.get('tomorrow_prices', '[]') %}
+              {{ existing }}
+            {% elif feed_date == tomorrow and prices | length > 0 %}
+              {{ prices }}
+            {% else %}
+              {% set existing = this.attributes.get('tomorrow_prices', '[]') %}
+              {{ existing }}
+            {% endif %}
+
+      # ---- Current price (which 15-min interval are we in?) ----
+      - name: "OPCOM Current Price"
+        unique_id: opcom_current_price
+        unit_of_measurement: "lei/MWh"
+        state_class: measurement
+        state: >-
+          {% set interval = now().hour * 4 + (now().minute // 15) %}
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'today_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > interval %}
+            {{ prices[interval] | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Today average ----
+      - name: "OPCOM Today Average"
+        unique_id: opcom_today_avg
+        unit_of_measurement: "lei/MWh"
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'today_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > 0 %}
+            {{ (prices | map('float') | sum / prices | length) | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Today min ----
+      - name: "OPCOM Today Min"
+        unique_id: opcom_today_min
+        unit_of_measurement: "lei/MWh"
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'today_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > 0 %}
+            {{ prices | map('float') | min | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Today max ----
+      - name: "OPCOM Today Max"
+        unique_id: opcom_today_max
+        unit_of_measurement: "lei/MWh"
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'today_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > 0 %}
+            {{ prices | map('float') | max | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Current price in lei/kWh ----
+      - name: "OPCOM Current Price kWh"
+        unique_id: opcom_current_price_kwh
+        unit_of_measurement: "lei/kWh"
+        state_class: measurement
+        state: >-
+          {% set mwh = states('sensor.opcom_current_price') %}
+          {% if mwh not in ['unknown', 'unavailable', 'N/A'] %}
+            {{ (mwh | float / 1000) | round(4) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Tomorrow min ----
+      - name: "OPCOM Tomorrow Min"
+        unique_id: opcom_tomorrow_min
+        unit_of_measurement: "lei/MWh"
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'tomorrow_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > 0 %}
+            {{ prices | map('float') | min | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Tomorrow max ----
+      - name: "OPCOM Tomorrow Max"
+        unique_id: opcom_tomorrow_max
+        unit_of_measurement: "lei/MWh"
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'tomorrow_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {% if prices | length > 0 %}
+            {{ prices | map('float') | max | round(2) }}
+          {% else %}
+            unknown
+          {% endif %}
+
+      # ---- Is tomorrow data available? ----
+      - name: "OPCOM Tomorrow Available"
+        unique_id: opcom_tomorrow_available
+        state: >-
+          {% set prices_raw = state_attr('sensor.opcom_prices', 'tomorrow_prices') %}
+          {% if prices_raw is string %}
+            {% set prices = prices_raw | from_json | default([], true) %}
+          {% elif prices_raw is iterable %}
+            {% set prices = prices_raw | list %}
+          {% else %}
+            {% set prices = [] %}
+          {% endif %}
+          {{ prices | length > 0 }}

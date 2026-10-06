@@ -1,0 +1,36 @@
+opcom_debug: !include packages/opcom/opcom_debug.yaml
+# Loads default set of integrations. Do not remove.
+default_config:
+
+# Load frontend themes from the themes folder
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml
+template: !include template.yaml
+panel_custom:
+  - name: panel_develop
+    sidebar_title: Developer Tools
+    sidebar_icon: mdi:hammer
+    url_path: "config/developer-tools/yaml"
+    module_url: /api/hassio/app/entrypoint.js
+    embed_iframe: true
+    require_admin: true
+homeassistant: 
+  packages: 
+    opcom_raw: !include packages/opcom/opcom_raw.yaml
+    opcom_prices: !include packages/opcom/opcom_prices.yaml
+    opcom_battery_config: !include packages/opcom/opcom_battery_config.yaml
+    opcom_battery_schedule: !include packages/opcom/opcom_battery_schedule.yaml
+    opcom_battery_tracking: !include packages/opcom/opcom_battery_tracking.yaml
+    opcom_gross_money: !include packages/opcom/opcom_gross_money.yaml
+    opcom_debug: !include packages/opcom/opcom_debug.yaml
+logger:
+  default: info
+  logs:
+    homeassistant.components.rest: debug
+#http:
+#  ssl_certificate: /ssl/fullchain.pem
+#  ssl_key: /ssl/privkey.pem

@@ -1,0 +1,751 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Debug Package (Step 2 - with fetch probe + recalc reason inference)
+# =============================================================================
+# Adds observability WITHOUT changing existing behaviour:
+#   * scripts/opcom_fetch_probe.py runs its OWN HTTP request every 30 min,
+#     classifying the result as one of:
+#       NEW_DAY / SAME_DATA / NETWORK_DOWN / OPCOM_UNREACHABLE / PARSE_ERROR
+#     and writing each event to /config/packages/opcom/scripts/opcom_log_cache/
+#     opcom_actions_YYYY-MM-DD.log (30-day rotation).
+#   * Recalc trigger reason (manual_button / interval_elapsed / auto_toggle_on /
+#     SKIPPED reasons) is INFERRED from context - no changes to
+#     opcom_battery_schedule.yaml.
+#   * All events surface in sensor.opcom_last_action + the debug dashboard.
+#
+# HA location: /config/packages/opcom/opcom_debug.yaml
+# Log dir:     /config/packages/opcom/scripts/opcom_log_cache/
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Shell commands
+# ---------------------------------------------------------------------------
+shell_command:
+  # Run the fetch probe. Respects the gate file (skips network if HA
+  # already has tomorrow's data). stdout captured in shell_command's
+  # response context; the daily log file is written by the script itself.
+  opcom_fetch_probe: >-
+    python3 /config/packages/opcom/scripts/opcom_fetch_probe.py
+
+  # Force a fetch, bypassing the gate. Used by the manual "Fetch Now" button.
+  opcom_fetch_probe_force: >-
+    python3 /config/packages/opcom/scripts/opcom_fetch_probe.py --force
+
+  # Append a single free-form event line to today's ACTION log file.
+  # Used for RECALC events (fetch events are logged by the probe script).
+  # Called as: shell_command.opcom_log_event  with data: line: "..."
+  opcom_log_event: >-
+    mkdir -p /config/packages/opcom/scripts/opcom_log_cache &&
+    echo "$(date +%Y-%m-%dT%H:%M:%S) {{ line }}" >>
+    "/config/packages/opcom/scripts/opcom_log_cache/opcom_actions_$(date +%Y-%m-%d).log"
+
+  # Tail the last 40 lines of today's action log file for the dashboard.
+  opcom_log_tail: >-
+    tail -n 40
+    "/config/packages/opcom/scripts/opcom_log_cache/opcom_actions_$(date +%Y-%m-%d).log"
+    2>/dev/null || echo "(action log not yet created)"
+
+  # Append a single free-form event line to today's FETCH log file.
+  # Used to trace fetch pipeline steps that happen OUTSIDE the probe script
+  # (e.g. smart_poll trigger fires, gate check outcome, sensor.opcom_raw_data
+  # state change). The probe script writes success/skip/error lines itself.
+  # Called as: shell_command.opcom_fetch_log_event  with data: line: "..."
+  opcom_fetch_log_event: >-
+    mkdir -p /config/packages/opcom/scripts/opcom_log_cache &&
+    echo "$(date +%H:%M:%S) {{ line }}" >>
+    "/config/packages/opcom/scripts/opcom_log_cache/opcom_fetch_$(date +%Y-%m-%d).log"
+
+  # Tail the last 40 lines of today's fetch log file for the dashboard.
+  # Errors are multi-line blocks (~10 lines each) so 40 lines shows ~3-4
+  # recent errors OR many recent success lines.
+  opcom_fetch_log_tail: >-
+    tail -n 40
+    "/config/packages/opcom/scripts/opcom_log_cache/opcom_fetch_$(date +%Y-%m-%d).log"
+    2>/dev/null || echo "(fetch log not yet created)"
+
+
+# ---------------------------------------------------------------------------
+# Command-line sensors
+# ---------------------------------------------------------------------------
+command_line:
+  # Runs the fetch probe every 30 min. sensor state = last stdout line = one of:
+  #   NEW_DAY <date>
+  #   SAME_DATA <date>
+  #   NETWORK_DOWN [(err)]
+  #   OPCOM_UNREACHABLE <code>
+  #   PARSE_ERROR ...
+  - sensor:
+      name: "OPCOM Fetch Status"
+      unique_id: opcom_fetch_status
+      command: "python3 /config/packages/opcom/scripts/opcom_fetch_probe.py"
+      # Passive 24 h fallback. Actual cadence is driven by
+      # automation.opcom_fetch_probe_periodic below so we can fire a custom
+      # event opcom_fetch_completed after every probe (needed by
+      # sensor.opcom_fetch_activity whose state_changed trigger does NOT
+      # fire when the probe returns the same value, e.g. SAME_DATA twice).
+      scan_interval: 86400
+      command_timeout: 30
+
+  # Reads the LAST line of today's log file every minute for dashboard display.
+  # HA sensor state has a 255-char limit so we can only keep one line.
+  # For the full log, open the file via SSH or File Editor add-on.
+  - sensor:
+      name: "OPCOM Log Last Line"
+      unique_id: opcom_log_last_line
+      command: >-
+        tail -n 1
+        /config/packages/opcom/scripts/opcom_log_cache/opcom_actions_$(date +%Y-%m-%d).log
+        2>/dev/null || echo "(log file not yet created today)"
+      scan_interval: 60
+      command_timeout: 10
+
+  # Line count of today's log file (small integer, useful health indicator).
+  - sensor:
+      name: "OPCOM Log Line Count"
+      unique_id: opcom_log_line_count
+      command: >-
+        wc -l < /config/packages/opcom/scripts/opcom_log_cache/opcom_actions_$(date +%Y-%m-%d).log
+        2>/dev/null || echo "0"
+      scan_interval: 60
+      command_timeout: 10
+      unit_of_measurement: "lines"
+
+  # Reads the LAST 40 lines of today's FETCH log for the dashboard.
+  # The full multi-line block is stored in the `content` attribute (no 255-char
+  # cap on attributes). State = short summary "N lines" for quick eyeballing.
+  # For older days, open the file via SSH: opcom_fetch_YYYY-MM-DD.log
+  - sensor:
+      name: "OPCOM Fetch Log"
+      unique_id: opcom_fetch_log
+      command: >-
+        F="/config/packages/opcom/scripts/opcom_log_cache/opcom_fetch_$(date +%Y-%m-%d).log";
+        if [ -f "$F" ]; then
+          COUNT=$(wc -l < "$F" 2>/dev/null || echo 0);
+          BODY=$(tail -n 40 "$F" 2>/dev/null | sed ':a;N;$!ba;s/\n/\\n/g' | sed 's/"/\\"/g');
+          echo "{\"count\":$COUNT,\"content\":\"$BODY\"}";
+        else
+          echo '{"count":0,"content":"(fetch log not yet created today)"}';
+        fi
+      value_template: "{{ value_json.count }} lines"
+      json_attributes:
+        - content
+      scan_interval: 30
+      command_timeout: 10
+
+
+# ---------------------------------------------------------------------------
+# Template sensors capturing the most recent event of each kind
+# ---------------------------------------------------------------------------
+template:
+  - trigger:
+      # Any change to the fetch-status sensor = new probe completed
+      - platform: state
+        entity_id: sensor.opcom_fetch_status
+        not_to:
+          - unknown
+          - unavailable
+        id: fetch_probe
+      # Old-style: raw sensor's date changed (i.e. curl also detected new day)
+      - platform: state
+        entity_id: sensor.opcom_raw_data
+        not_to:
+          - unknown
+          - unavailable
+        id: fetch_new
+      # Any change in sensor.opcom_schedule timestamp = optimizer ran
+      - platform: state
+        entity_id: sensor.opcom_schedule
+        not_to:
+          - unknown
+          - unavailable
+        id: recalc_completed
+      # Recalculate script was executed (button OR automation)
+      - platform: state
+        entity_id: script.opcom_recalculate
+        to: "on"
+        id: recalc_started
+    sensor:
+      - name: "OPCOM Last Action"
+        unique_id: opcom_last_action
+        state: >-
+          {% if trigger.id == 'fetch_probe' %}
+            OPCOM fetch: {{ trigger.to_state.state }}
+          {% elif trigger.id == 'recalc_started' %}
+            Recalculate script started
+          {% elif trigger.id == 'recalc_completed' %}
+            Recalculate completed ({{ trigger.to_state.state }})
+          {% elif trigger.id == 'fetch_new' %}
+            OPCOM raw sensor: new data for {{ trigger.to_state.state }}
+          {% else %}
+            {{ this.state | default('idle') }}
+          {% endif %}
+        attributes:
+          time: "{{ now().strftime('%Y-%m-%d %H:%M:%S') }}"
+          trigger_id: "{{ trigger.id }}"
+          fetch_status: "{{ states('sensor.opcom_fetch_status') }}"
+          raw_date: "{{ states('sensor.opcom_raw_data') }}"
+          schedule_ts: "{{ states('sensor.opcom_schedule') }}"
+
+  # ---------------------------------------------------------------------------
+  # Live fetch-activity lifecycle sensor.
+  # Tracks whether a fetch is currently in flight so the dashboard can show
+  # a "reading now" banner. States:
+  #
+  #   IDLE                    -- nothing happening
+  #   READING <source>        -- a fetch is in flight; <source> is one of
+  #                              smart_poll / manual / midnight_bootstrap /
+  #                              probe (source recorded from the event data)
+  #   OK <fetch_status>       -- fetch finished, probe returned OK
+  #   ERROR <fetch_status>    -- fetch finished, probe returned error
+  #   SKIPPED <fetch_status>  -- fetch skipped (gate matched, no network)
+  #
+  # Attributes give per-event timestamps and durations.
+  # ---------------------------------------------------------------------------
+  - trigger:
+      # A fetch was initiated by any of our own actions (automation / script)
+      - platform: event
+        event_type: opcom_fetch_started
+        id: fetch_started
+      # The standalone probe just finished (fires on sensor.opcom_fetch_status
+      # VALUE CHANGE -- e.g. SAME_DATA -> NEW_DAY or NEW_DAY -> SAME_DATA).
+      - platform: state
+        entity_id: sensor.opcom_fetch_status
+        not_to:
+          - unknown
+          - unavailable
+        id: fetch_finished
+      # ALSO fire on every update to sensor.opcom_fetch_status, even when the
+      # value is the same (e.g. SAME_DATA -> SAME_DATA). HA's state_changed
+      # event is SUPPOSED to fire on every state record, but in practice
+      # command_line sensors with value_template suppress same-value emissions.
+      # Kept for completeness; the real reliable path is fetch_completed below.
+      - platform: event
+        event_type: state_changed
+        event_data:
+          entity_id: sensor.opcom_fetch_status
+        id: fetch_updated
+      # PRIMARY RELIABLE TRIGGER: our own event fired explicitly by
+      # script.opcom_fetch_now and automation.opcom_fetch_probe_periodic
+      # AFTER each probe completes. Fires every time regardless of whether
+      # the probe value changed. This is what clears stale READING/ERROR
+      # states after repeated SAME_DATA probes.
+      - platform: event
+        event_type: opcom_fetch_completed
+        id: fetch_completed
+      # The curl-backed raw sensor was refreshed (state OR attribute changed)
+      - platform: state
+        entity_id: sensor.opcom_raw_data
+        not_to:
+          - unknown
+          - unavailable
+        id: raw_updated
+      # Idle reaper: if we've been in READING for > 90 s something went wrong,
+      # force back to IDLE (probe crash, timeout, HA restart mid-fetch, ...)
+      - platform: time_pattern
+        seconds: "/30"
+        id: reaper
+    sensor:
+      - name: "OPCOM Fetch Activity"
+        unique_id: opcom_fetch_activity
+        icon: >-
+          {% set s = this.state | default('IDLE') %}
+          {% if s.startswith('READING') %}mdi:cloud-sync
+          {% elif s.startswith('OK') %}mdi:cloud-check
+          {% elif s.startswith('SKIPPED') %}mdi:cloud-off-outline
+          {% elif s.startswith('ERROR') %}mdi:cloud-alert
+          {% else %}mdi:cloud-outline
+          {% endif %}
+        state: >-
+          {%- if trigger.id == 'fetch_started' -%}
+            READING {{ trigger.event.data.get('source', 'unknown') }}
+          {%- elif trigger.id in ['fetch_finished', 'fetch_updated', 'fetch_completed'] -%}
+            {#- Three ways we learn a probe finished:
+                * fetch_finished  - sensor.opcom_fetch_status VALUE CHANGE
+                * fetch_updated   - any state_changed event on it (same-val too,
+                                    in theory, but command_line often suppresses)
+                * fetch_completed - our own event, fired explicitly by
+                                    script.opcom_fetch_now AND
+                                    automation.opcom_fetch_probe_periodic.
+                Pull the probe result from the appropriate place for each. -#}
+            {%- if trigger.id == 'fetch_updated' -%}
+              {%- set fs = trigger.event.data.new_state.state | default('') -%}
+            {%- elif trigger.id == 'fetch_completed' -%}
+              {%- set fs = trigger.event.data.get('status', states('sensor.opcom_fetch_status')) -%}
+            {%- else -%}
+              {%- set fs = trigger.to_state.state -%}
+            {%- endif -%}
+            {%- if fs in ['', 'unknown', 'unavailable'] -%}
+              {{ this.state | default('IDLE') }}
+            {%- elif fs.startswith('SKIPPED_') -%}SKIPPED {{ fs }}
+            {%- elif fs.startswith('NETWORK_DOWN') or fs.startswith('OPCOM_UNREACHABLE') or fs.startswith('PARSE_ERROR') -%}ERROR {{ fs }}
+            {%- else -%}OK {{ fs }}
+            {%- endif -%}
+          {%- elif trigger.id == 'raw_updated' -%}
+            {%- set prev = this.state | default('IDLE') -%}
+            {%- if prev.startswith('READING') -%}
+              OK raw_updated {{ trigger.to_state.state }}
+            {%- else -%}
+              {{ prev }}
+            {%- endif -%}
+          {%- elif trigger.id == 'reaper' -%}
+            {%- set prev = this.state | default('IDLE') -%}
+            {%- set prev_ts = as_timestamp(this.last_changed | default(now())) -%}
+            {%- if prev.startswith('READING') and (as_timestamp(now()) - prev_ts) > 90 -%}
+              ERROR timeout (no result in 90s)
+            {%- else -%}
+              {{ prev }}
+            {%- endif -%}
+          {%- else -%}
+            IDLE
+          {%- endif %}
+        attributes:
+          trigger_id: "{{ trigger.id }}"
+          started_at: >-
+            {%- if trigger.id == 'fetch_started' -%}
+              {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
+            {%- else -%}
+              {{ this.attributes.started_at | default('') }}
+            {%- endif -%}
+          finished_at: >-
+            {%- if trigger.id in ['fetch_finished', 'fetch_updated', 'fetch_completed', 'raw_updated'] -%}
+              {{ now().strftime('%Y-%m-%d %H:%M:%S') }}
+            {%- else -%}
+              {{ this.attributes.finished_at | default('') }}
+            {%- endif -%}
+          duration_s: >-
+            {%- if trigger.id in ['fetch_finished', 'fetch_updated', 'fetch_completed', 'raw_updated'] -%}
+              {%- set s = this.attributes.started_at | default('') -%}
+              {%- if s != '' -%}
+                {{ (as_timestamp(now()) - as_timestamp(s)) | round(1) }}
+              {%- else -%}
+                0
+              {%- endif -%}
+            {%- else -%}
+              {{ this.attributes.duration_s | default(0) }}
+            {%- endif -%}
+          source: >-
+            {%- if trigger.id == 'fetch_started' -%}
+              {{ trigger.event.data.get('source', 'unknown') }}
+            {%- else -%}
+              {{ this.attributes.source | default('') }}
+            {%- endif -%}
+          last_status: "{{ states('sensor.opcom_fetch_status') }}"
+          last_raw_date: "{{ states('sensor.opcom_raw_data') }}"
+
+  # ---------------------------------------------------------------------------
+  # Consolidated fetch health: single sensor that answers "am I OK?"
+  # State is one of:
+  #   OK_HAVE_TOMORROW   -- today & tomorrow both latched; polling is paused
+  #   OK_WAITING         -- today latched, tomorrow not yet published (normal AM)
+  #   NEW_DAY            -- fetch just returned new-day data
+  #   STALE              -- raw sensor hasn't changed in > 2 * recalc_interval
+  #                        (something is wrong: no fetch success in a long time)
+  #   NO_TODAY           -- today's prices are missing (post-midnight bootstrap
+  #                        in progress, or feed drift)
+  #   FETCH_ERROR        -- last probe reported NETWORK_DOWN / OPCOM_UNREACHABLE
+  #                        / PARSE_ERROR
+  #   INIT               -- sensors not yet populated after HA restart
+  # ---------------------------------------------------------------------------
+  - sensor:
+      - name: "OPCOM Fetch Health"
+        unique_id: opcom_fetch_health
+        icon: >-
+          {% set s = this.state %}
+          {% if s == 'OK_HAVE_TOMORROW' %}mdi:check-decagram
+          {% elif s == 'OK_WAITING' %}mdi:timer-sand
+          {% elif s == 'NEW_DAY' %}mdi:calendar-star
+          {% elif s == 'STALE' %}mdi:clock-alert
+          {% elif s == 'NO_TODAY' %}mdi:alert-outline
+          {% elif s == 'FETCH_ERROR' %}mdi:alert-circle
+          {% else %}mdi:help-circle
+          {% endif %}
+        state: >-
+          {% set fs = states('sensor.opcom_fetch_status') %}
+          {% set tomorrow_ok = is_state('sensor.opcom_tomorrow_available', 'True') %}
+          {% set raw_date = states('sensor.opcom_raw_data') %}
+          {% set today_str = now().strftime('%Y-%m-%d') %}
+          {% set tomorrow_str = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %}
+          {% set today_prices_raw = state_attr('sensor.opcom_prices', 'today_prices') %}
+          {% set today_prices = (today_prices_raw | from_json | default([], true)) if today_prices_raw is string else (today_prices_raw | default([], true)) %}
+          {% set today_ok = today_prices | length > 0 %}
+          {# STALE = raw data hasn't refreshed in > 2 * fetch_interval #}
+          {% set fetch_interval_min = states('input_number.opcom_fetch_interval_min') | int(30) %}
+          {% set stale_threshold_s = fetch_interval_min * 2 * 60 %}
+          {% set raw_age = (as_timestamp(now()) - as_timestamp(states.sensor.opcom_raw_data.last_changed | default(now()))) | int(0) %}
+          {% if fs in ['unknown', 'unavailable', None] or raw_date in ['unknown', 'unavailable', ''] %}
+            INIT
+          {% elif fs.startswith('NETWORK_DOWN') or fs.startswith('OPCOM_UNREACHABLE') or fs.startswith('PARSE_ERROR') %}
+            FETCH_ERROR
+          {% elif not today_ok %}
+            NO_TODAY
+          {% elif tomorrow_ok %}
+            {% if fs.startswith('NEW_DAY') %}NEW_DAY{% else %}OK_HAVE_TOMORROW{% endif %}
+          {% elif raw_age > stale_threshold_s %}
+            STALE
+          {% else %}
+            OK_WAITING
+          {% endif %}
+        attributes:
+          fetch_probe_status: "{{ states('sensor.opcom_fetch_status') }}"
+          raw_data_date: "{{ states('sensor.opcom_raw_data') }}"
+          raw_data_age_s: >-
+            {{ (as_timestamp(now()) - as_timestamp(states.sensor.opcom_raw_data.last_changed | default(now()))) | int(0) }}
+          today_available: >-
+            {% set p = state_attr('sensor.opcom_prices', 'today_prices') %}
+            {% set arr = (p | from_json | default([], true)) if p is string else (p | default([], true)) %}
+            {{ arr | length > 0 }}
+          tomorrow_available: "{{ states('sensor.opcom_tomorrow_available') }}"
+          today_date_expected: "{{ now().strftime('%Y-%m-%d') }}"
+          tomorrow_date_expected: "{{ (now() + timedelta(days=1)).strftime('%Y-%m-%d') }}"
+          fetch_interval_min: "{{ states('input_number.opcom_fetch_interval_min') }}"
+          recalc_interval_min: "{{ states('input_number.opcom_recalc_interval_min') }}"
+          polling_paused: >-
+            {{ is_state('sensor.opcom_tomorrow_available', 'True') }}
+          last_action: "{{ states('sensor.opcom_last_action') }}"
+          last_action_time: "{{ state_attr('sensor.opcom_last_action', 'time') }}"
+          activity: "{{ states('sensor.opcom_fetch_activity') }}"
+          activity_started_at: "{{ state_attr('sensor.opcom_fetch_activity', 'started_at') }}"
+          activity_duration_s: "{{ state_attr('sensor.opcom_fetch_activity', 'duration_s') }}"
+
+  # ---------------------------------------------------------------------------
+  # Companion binary sensor for Lovelace conditional cards.
+  # The built-in `type: conditional` card only supports entity-state matching,
+  # not template conditions -- so we surface the "is fetching?" boolean here
+  # as an entity the conditional card can compare against with state: "on".
+  # State is derived from sensor.opcom_fetch_activity ("READING <source>").
+  # ---------------------------------------------------------------------------
+  - binary_sensor:
+      - name: "OPCOM Is Fetching"
+        unique_id: opcom_is_fetching
+        device_class: running
+        icon: >-
+          {% if this.state == 'on' %}mdi:cloud-sync{% else %}mdi:cloud-outline{% endif %}
+        state: >-
+          {{ (states('sensor.opcom_fetch_activity') or '').startswith('READING') }}
+        attributes:
+          source: >-
+            {%- set a = states('sensor.opcom_fetch_activity') or '' -%}
+            {%- if a.startswith('READING ') -%}{{ a | replace('READING ', '') }}{%- else -%}{%- endif -%}
+          started_at: "{{ state_attr('sensor.opcom_fetch_activity', 'started_at') }}"
+
+  # ---------------------------------------------------------------------------
+  # Discharge summary line (compact status of all 6 discharge slots)
+  # ---------------------------------------------------------------------------
+  - sensor:
+      - name: "OPCOM Discharge Slots Summary"
+        unique_id: opcom_discharge_slots_summary
+        state: >-
+          {% set ns = namespace(active=0, enabled=0) %}
+          {% for s in range(1, 7) %}
+            {% set sw = 'switch.grid_time_of_use_discharge_period_' ~ s ~ '_2' %}
+            {% if is_state(sw, 'on') %}
+              {% set ns.enabled = ns.enabled + 1 %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.enabled }} of 6 enabled
+        attributes:
+          slot_1: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') }} [{{ states('switch.grid_time_of_use_discharge_period_1_2') }}]
+          slot_2: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2') }} [{{ states('switch.grid_time_of_use_discharge_period_2_2') }}]
+          slot_3: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3') }} [{{ states('switch.grid_time_of_use_discharge_period_3_2') }}]
+          slot_4: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4') }} [{{ states('switch.grid_time_of_use_discharge_period_4_2') }}]
+          slot_5: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5') }} [{{ states('switch.grid_time_of_use_discharge_period_5_2') }}]
+          slot_6: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6') }} [{{ states('switch.grid_time_of_use_discharge_period_6_2') }}]
+
+  # ---------------------------------------------------------------------------
+  # Charge summary line (compact status of all 6 charge slots)
+  # ---------------------------------------------------------------------------
+  - sensor:
+      - name: "OPCOM Charge Slots Summary"
+        unique_id: opcom_charge_slots_summary
+        state: >-
+          {% set ns = namespace(enabled=0) %}
+          {% for s in range(1, 7) %}
+            {% set sw = 'switch.grid_time_of_use_charging_period_' ~ s ~ '_2' %}
+            {% if is_state(sw, 'on') %}
+              {% set ns.enabled = ns.enabled + 1 %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.enabled }} of 6 enabled
+        attributes:
+          slot_1: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') }} [{{ states('switch.grid_time_of_use_charging_period_1_2') }}]
+          slot_2: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2') }} [{{ states('switch.grid_time_of_use_charging_period_2_2') }}]
+          slot_3: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3') }} [{{ states('switch.grid_time_of_use_charging_period_3_2') }}]
+          slot_4: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4') }} [{{ states('switch.grid_time_of_use_charging_period_4_2') }}]
+          slot_5: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5') }} [{{ states('switch.grid_time_of_use_charging_period_5_2') }}]
+          slot_6: >-
+            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6') }} [{{ states('switch.grid_time_of_use_charging_period_6_2') }}]
+
+
+# ---------------------------------------------------------------------------
+# Scripts: manual "Fetch Now" pipeline
+# ---------------------------------------------------------------------------
+script:
+  # Manual OPCOM fetch on demand -- FETCH ONLY, does not recalculate schedule.
+  #
+  # 1. Log the manual event
+  # 2. Fire opcom_fetch_started event (lights up dashboard "reading now" banner)
+  # 3. Run the probe with --force (bypasses skip-gate, updates sensor.opcom_fetch_status)
+  # 4. Force sensor.opcom_raw_data to re-run its curl right now, which then
+  #    triggers sensor.opcom_prices to auto-refresh (via its state trigger
+  #    defined in opcom_prices.yaml -- no manual update needed)
+  # 5. Refresh telemetry sensors so the dashboard shows the new state
+  #
+  # This script INTENTIONALLY does NOT trigger script.opcom_recalculate.
+  # New prices are picked up by the periodic dynamic-recalc automation on its
+  # next recalc_interval_min boundary. Press "Recalculate Now" separately if
+  # you want the new prices applied to the Solis inverter immediately.
+  opcom_fetch_now:
+    alias: "OPCOM - Fetch Now (manual)"
+    mode: single
+    icon: mdi:cloud-download-outline
+    sequence:
+      - service: shell_command.opcom_log_event
+        data:
+          line: "MANUAL FETCH_NOW invoked from dashboard"
+      # Announce the manual fetch so the dashboard's "reading now" banner lights up
+      - event: opcom_fetch_started
+        event_data:
+          source: manual
+      - service: shell_command.opcom_fetch_probe_force
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_raw_data
+      - delay: "00:00:02"
+      # NOTE: do NOT include sensor.opcom_prices here. It is a trigger-based
+      # template sensor and does not implement `update`, which caused:
+      #   "Update for sensor.opcom_prices fails - NotImplementedError"
+      # opcom_prices auto-refreshes when sensor.opcom_raw_data state changes
+      # (see opcom_prices.yaml triggers), so updating raw_data above is
+      # sufficient to propagate new prices.
+      - service: homeassistant.update_entity
+        target:
+          entity_id:
+            - sensor.opcom_fetch_status
+            - sensor.opcom_fetch_health
+      # Fire 'completed' so sensor.opcom_fetch_activity clears READING/ERROR.
+      # Needed because HA's state_changed event does not fire when the probe
+      # returns the same value as the previous probe (e.g. two consecutive
+      # SAME_DATA results), so a trigger on platform:state won't catch it.
+      - event: opcom_fetch_completed
+        event_data:
+          source: manual
+          status: "{{ states('sensor.opcom_fetch_status') }}"
+
+
+# ---------------------------------------------------------------------------
+# Automations: periodic probe + infer recalc reason from context + log to file
+# ---------------------------------------------------------------------------
+automation:
+  # -------------------------------------------------------------------------
+  # PERIODIC FETCH PROBE: run the standalone probe every 30 min and fire
+  # opcom_fetch_completed. We moved probe scheduling out of the command_line
+  # sensor's scan_interval and into this automation so we can emit a custom
+  # event after every run -- sensor.opcom_fetch_activity needs the event
+  # to clear stale READING/ERROR states, because HA's state_changed event
+  # does NOT fire when the probe returns the same value (e.g. SAME_DATA
+  # twice) and the activity sensor's platform:state trigger therefore
+  # misses same-value probe completions.
+  # -------------------------------------------------------------------------
+  - id: opcom_fetch_probe_periodic
+    alias: "OPCOM - Periodic Fetch Probe"
+    description: >-
+      Runs scripts/opcom_fetch_probe.py every 30 min and fires
+      opcom_fetch_completed so sensor.opcom_fetch_activity refreshes even
+      when the probe returns the same value as before.
+    mode: single
+    trigger:
+      - platform: time_pattern
+        minutes: "/30"
+    action:
+      # Fire 'started' so the activity sensor flips to READING
+      - event: opcom_fetch_started
+        event_data:
+          source: periodic
+      # Run the probe (respects gate, skips if we already have tomorrow)
+      - service: shell_command.opcom_fetch_probe
+      # Give HA a moment and refresh sensor.opcom_fetch_status so templates
+      # see the new value. If the probe wrote the same value as before,
+      # update_entity still re-reads it (even though no state_changed fires).
+      - delay: "00:00:02"
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_fetch_status
+      - delay: "00:00:01"
+      # Fire 'completed' so the activity sensor clears READING/ERROR
+      - event: opcom_fetch_completed
+        event_data:
+          source: periodic
+          status: "{{ states('sensor.opcom_fetch_status') }}"
+
+  # -------------------------------------------------------------------------
+  # RECALC TRIGGERED: fires when script.opcom_recalculate starts running.
+  # Inference rules (checked in order):
+  #   1. If opcom_auto_discharge or opcom_auto_charge changed to 'on' in the
+  #      last 3 s   -> reason=auto_toggle_on
+  #   2. Else if the current minute is a multiple of the configured recalc
+  #      interval    -> reason=interval_elapsed
+  #   3. Else       -> reason=manual_button
+  # -------------------------------------------------------------------------
+  - id: opcom_debug_log_recalc_triggered
+    alias: "OPCOM Debug - Log Recalc Triggered"
+    mode: queued
+    max: 10
+    trigger:
+      - platform: state
+        entity_id: script.opcom_recalculate
+        to: "on"
+    action:
+      - variables:
+          # auto_toggle_on if either boolean changed to 'on' in the last 3 s
+          auto_toggle_recent: >-
+            {% set ad_on = as_timestamp(states.input_boolean.opcom_auto_discharge.last_changed) %}
+            {% set ac_on = as_timestamp(states.input_boolean.opcom_auto_charge.last_changed) %}
+            {% set most_recent = [ad_on, ac_on] | max %}
+            {% set ad_is_on = is_state('input_boolean.opcom_auto_discharge', 'on') %}
+            {% set ac_is_on = is_state('input_boolean.opcom_auto_charge', 'on') %}
+            {{ (as_timestamp(now()) - most_recent) < 3 and (ad_is_on or ac_is_on) }}
+          interval_min: "{{ states('input_number.opcom_recalc_interval_min') | int(30) }}"
+          minute_matches: "{{ (now().minute % (interval_min | int)) == 0 }}"
+          reason: >-
+            {% if auto_toggle_recent %}auto_toggle_on
+            {%- elif minute_matches %}interval_elapsed
+            {%- else %}manual_button
+            {%- endif %}
+      - service: shell_command.opcom_log_event
+        data:
+          line: "RECALC TRIGGERED reason={{ reason }}"
+
+  # -------------------------------------------------------------------------
+  # RECALC COMPLETED: fires when script.opcom_recalculate returns to 'off'.
+  # -------------------------------------------------------------------------
+  - id: opcom_debug_log_recalc_completed
+    alias: "OPCOM Debug - Log Recalc Completed"
+    mode: queued
+    max: 10
+    trigger:
+      - platform: state
+        entity_id: script.opcom_recalculate
+        from: "on"
+        to: "off"
+    action:
+      - service: shell_command.opcom_log_event
+        data:
+          line: "RECALC COMPLETED"
+
+  # -------------------------------------------------------------------------
+  # RECALC SKIPPED: the dynamic-recalc automation would have run but the
+  # condition blocked it. We detect this by mirroring its conditions on the
+  # same trigger (every 5 min); if a skip condition is true, log the reason.
+  # Only fires at the interval-aligned tick to avoid spam.
+  # -------------------------------------------------------------------------
+  - id: opcom_debug_log_recalc_skipped
+    alias: "OPCOM Debug - Log Recalc Skipped"
+    mode: queued
+    max: 10
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      - condition: template
+        value_template: >-
+          {% set interval = states('input_number.opcom_recalc_interval_min') | int(30) %}
+          {{ (now().minute % interval) == 0 }}
+      - condition: template
+        # Skip logging if the recalc actually ran (script went on within 5 s)
+        value_template: >-
+          {% set last_run = as_timestamp(states.script.opcom_recalculate.last_changed) %}
+          {{ (as_timestamp(now()) - last_run) > 5 }}
+    action:
+      - variables:
+          in_active_slot: >-
+            {{ is_state('sensor.opcom_is_discharging', 'on') or
+               is_state('sensor.opcom_is_charging', 'on') }}
+          auto_all_off: >-
+            {{ not is_state('input_boolean.opcom_auto_discharge', 'on') and
+               not is_state('input_boolean.opcom_auto_charge', 'on') }}
+          reason: >-
+            {% if in_active_slot %}in_active_slot
+            {%- elif auto_all_off %}auto_all_off
+            {%- else %}unknown
+            {%- endif %}
+      - service: shell_command.opcom_log_event
+        data:
+          line: "RECALC SKIPPED reason={{ reason }}"
+
+
+# ---------------------------------------------------------------------------
+# Logbook: restrict noise so the debug dashboard's logbook card is focused
+# on OPCOM-related entities only.
+# ---------------------------------------------------------------------------
+logbook:
+  include:
+    entities:
+      # High-level events
+      - sensor.opcom_raw_data
+      - sensor.opcom_schedule
+      - sensor.opcom_last_action
+      - sensor.opcom_fetch_status
+      - sensor.opcom_fetch_health
+      - sensor.opcom_fetch_activity
+      - binary_sensor.opcom_is_fetching
+      - sensor.opcom_is_discharging
+      - sensor.opcom_is_charging
+      - script.opcom_recalculate
+      # User controls
+      - input_boolean.opcom_auto_discharge
+      - input_boolean.opcom_auto_charge
+      - input_boolean.opcom_notifications
+      # Discharge slot switches (all 6)
+      - switch.grid_time_of_use_discharge_period_1_2
+      - switch.grid_time_of_use_discharge_period_2_2
+      - switch.grid_time_of_use_discharge_period_3_2
+      - switch.grid_time_of_use_discharge_period_4_2
+      - switch.grid_time_of_use_discharge_period_5_2
+      - switch.grid_time_of_use_discharge_period_6_2
+      # Charge slot switches (all 6)
+      - switch.grid_time_of_use_charging_period_1_2
+      - switch.grid_time_of_use_charging_period_2_2
+      - switch.grid_time_of_use_charging_period_3_2
+      - switch.grid_time_of_use_charging_period_4_2
+      - switch.grid_time_of_use_charging_period_5_2
+      - switch.grid_time_of_use_charging_period_6_2
+      # Discharge slot start times (all 6)
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
+      # Discharge slot end times (all 6)
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
+      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
+      # Charge slot start times (all 6)
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
+      # Charge slot end times (all 6)
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
+      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6

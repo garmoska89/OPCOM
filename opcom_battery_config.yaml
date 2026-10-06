@@ -1,0 +1,138 @@
+# =============================================================================
+# Copyright (c) 2026 Iulian Radu. All rights reserved.
+# =============================================================================
+# OPCOM Battery Configuration - Input Helpers
+# =============================================================================
+# Configurable values for the battery charge and discharge optimization.
+# All values can be changed from the HA UI or via dashboard cards.
+#
+# HA location: /config/packages/opcom/opcom_battery_config.yaml
+# =============================================================================
+
+input_number:
+  # ---- Battery ----
+  opcom_battery_capacity_ah:
+    name: "OPCOM Battery Capacity"
+    unit_of_measurement: "Ah"
+    min: 5
+    max: 2000
+    step: 5
+    icon: mdi:battery-high
+
+  # ---- Discharge ----
+  # opcom_battery_min_soc = single SoC parameter (floor + start threshold).
+  # Discharge planned only when current_soc > min_soc.
+  opcom_battery_min_soc:
+    name: "OPCOM Min SoC (stop discharge)"
+    unit_of_measurement: "%"
+    min: 5
+    max: 80
+    step: 1
+    icon: mdi:battery-low
+
+  opcom_battery_max_discharge_a:
+    name: "OPCOM Max Discharge Current"
+    unit_of_measurement: "A"
+    min: 1
+    max: 500
+    step: 1
+    icon: mdi:current-dc
+
+  opcom_min_price_threshold:
+    name: "OPCOM Min Price to Discharge"
+    unit_of_measurement: "lei/MWh"
+    min: 0
+    max: 5000
+    step: 10
+    mode: box
+    icon: mdi:cash
+
+  # Note: opcom_max_discharge_periods was REMOVED (2026-11 refactor).
+  # The optimizer now produces the full queue of best discharge windows and
+  # HA plays them one at a time on Solis slot 1 (slots 2-6 always empty).
+  # The "max periods" concept no longer exists.
+
+  # ---- Charge ----
+  opcom_charge_target_soc:
+    name: "OPCOM Charge Target SoC"
+    unit_of_measurement: "%"
+    min: 10
+    max: 100
+    step: 1
+    icon: mdi:battery-charging-high
+
+  opcom_max_charge_current_a:
+    name: "OPCOM Max Charge Current"
+    unit_of_measurement: "A"
+    min: 1
+    max: 500
+    step: 1
+    icon: mdi:current-ac
+
+  opcom_max_charge_price:
+    name: "OPCOM Max Price to Charge"
+    unit_of_measurement: "lei/MWh"
+    min: 0
+    max: 5000
+    step: 10
+    mode: box
+    icon: mdi:cash-minus
+
+  # opcom_max_charge_periods was also REMOVED (same reason as discharge).
+
+  # ---- Common ----
+  opcom_recalc_interval_min:
+    name: "OPCOM Recalculation Interval"
+    unit_of_measurement: "min"
+    min: 5
+    max: 120
+    step: 5
+    icon: mdi:timer-refresh
+
+  # How often to pull fresh data from opcom.ro/PricePT15M while tomorrow's
+  # prices are still missing. Independent from the battery recalc interval
+  # so you can poll OPCOM aggressively during the PZU publication window
+  # (~13:00-14:00) without recomputing the schedule every 5 min.
+  # Smart-poll behavior: skipped entirely once tomorrow's prices are latched
+  # (until midnight rotation). Manual "Fetch Now" button always bypasses this.
+  opcom_fetch_interval_min:
+    name: "OPCOM Fetch Interval"
+    unit_of_measurement: "min"
+    min: 5
+    max: 120
+    step: 5
+    icon: mdi:cloud-download-outline
+
+input_boolean:
+  opcom_auto_discharge:
+    name: "OPCOM Auto Discharge"
+    icon: mdi:battery-charging-outline
+
+  opcom_auto_charge:
+    name: "OPCOM Auto Charge"
+    icon: mdi:battery-charging
+
+  opcom_notifications:
+    name: "OPCOM Notifications"
+    icon: mdi:bell
+
+  # ----- Internal flags used by the apply/verify pipeline ---------------------
+  # These are set by script.opcom_apply_discharge/charge to signal whether any
+  # Solis register was actually written this recalc cycle. script.opcom_recalculate
+  # reads these flags to decide whether to run the 15s wait + verify step
+  # (skips both if apply wrote nothing = schedule was unchanged from inverter).
+  # Not meant for manual toggling; hidden from most dashboards.
+  opcom_discharge_apply_wrote:
+    name: "OPCOM Discharge Apply Wrote (internal)"
+    icon: mdi:pencil-outline
+
+  opcom_charge_apply_wrote:
+    name: "OPCOM Charge Apply Wrote (internal)"
+    icon: mdi:pencil-outline
+
+input_datetime:
+  opcom_cycle_start_time:
+    name: "OPCOM Cycle Start Time"
+    has_date: false
+    has_time: true
+    icon: mdi:calendar-clock

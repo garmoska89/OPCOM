@@ -1,0 +1,348 @@
+# =============================================================================
+#  OPCOM Gross Money — on-demand daily gross-money report
+# =============================================================================
+#  For a picked day, recomputes from the HA recorder DB:
+#    - Export kWh / Import kWh (sum of positive/negative 15-min slots of
+#      master + slave grid power)
+#    - Revenue / Cost / Net RON (each slot's energy x OPCOM price at slot start)
+#
+#  Pattern matches the existing opcom_* packages: shell_command runs a plain
+#  Python script (packages/opcom/scripts/opcom_gross_money_calc.py) which
+#  writes /config/packages/opcom/scripts/opcom_gross_money.json; a
+#  command_line sensor reads that JSON; template sensors expose fields.
+#
+#  HA location: /config/packages/opcom/opcom_gross_money.yaml
+#  Include line in configuration.yaml:
+#    homeassistant:
+#      packages:
+#        opcom_gross_money: !include packages/opcom/opcom_gross_money.yaml
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Helpers — day picker + busy indicator
+# -----------------------------------------------------------------------------
+input_datetime:
+  opcom_gross_money_day:
+    name: "OPCOM Gross Money — day"
+    has_date: true
+    has_time: false
+    icon: mdi:calendar
+
+input_boolean:
+  opcom_gross_money_busy:
+    name: "OPCOM Gross Money calculating"
+    icon: mdi:calculator-variant
+
+# -----------------------------------------------------------------------------
+# Shell command that runs the Python calculator
+# -----------------------------------------------------------------------------
+shell_command:
+  # Normal recalc: uses per-day cache (fast for past days)
+  opcom_gross_money_calc: >-
+    python3 /config/packages/opcom/scripts/opcom_gross_money_calc.py
+    /config/packages/opcom/scripts/opcom_gross_money_input.json
+    {{ day }}
+
+  # FORCE full rebuild: --rebuild-cache flag makes the Python ignore cache
+  # AND overwrite every day's cache file for the whole month of {{ day }}.
+  # Use when totals look wrong / after code change / after sensor issues.
+  opcom_gross_money_rebuild: >-
+    python3 /config/packages/opcom/scripts/opcom_gross_money_calc.py
+    /config/packages/opcom/scripts/opcom_gross_money_input.json
+    {{ day }}
+    --rebuild-cache
+
+  # Delete all cache files for a given YYYY-MM (e.g. 2026-09). Safe to run
+  # even if folder is empty. Errors ignored (folder may not exist yet).
+  opcom_gross_money_wipe_cache: >-
+    sh -c "rm -f /config/packages/opcom/scripts/opcom_gross_money_cache/{{ ym }}-*.json 2>/dev/null; exit 0"
+
+# -----------------------------------------------------------------------------
+# Command-line sensor that reads the result JSON
+# -----------------------------------------------------------------------------
+command_line:
+  - sensor:
+      name: "OPCOM Gross Money Raw"
+      unique_id: opcom_gross_money_raw
+      command: >-
+        cat /config/packages/opcom/scripts/opcom_gross_money.json 2>/dev/null ||
+        echo '{"day":"","export_kwh":0,"import_kwh":0,"revenue":0,"cost":0,"net":0,"slots_missing":0,"month":"","month_days_counted":0,"month_export_kwh":0,"month_import_kwh":0,"month_revenue":0,"month_cost":0,"month_net":0,"currency":"RON","generated_at":""}'
+      value_template: "{{ value_json.day }}"
+      json_attributes:
+        # daily
+        - day
+        - export_kwh
+        - import_kwh
+        - revenue
+        - cost
+        - net
+        - slots_missing
+        # monthly
+        - month
+        - month_days_counted
+        - month_export_kwh
+        - month_import_kwh
+        - month_revenue
+        - month_cost
+        - month_net
+        # meta
+        - currency
+        - generated_at
+      scan_interval: 120
+
+# -----------------------------------------------------------------------------
+# Template sensors — one entity per field
+# -----------------------------------------------------------------------------
+template:
+  - sensor:
+      - name: "OPCOM Gross Money Export kWh"
+        unique_id: opcom_gross_money_export_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: measurement
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'export_kwh')
+             | float(0) | round(3) }}
+
+      - name: "OPCOM Gross Money Import kWh"
+        unique_id: opcom_gross_money_import_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: measurement
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'import_kwh')
+             | float(0) | round(3) }}
+
+      - name: "OPCOM Gross Money Revenue"
+        unique_id: opcom_gross_money_revenue
+        unit_of_measurement: "RON"
+        icon: mdi:cash-plus
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'revenue')
+             | float(0) | round(2) }}
+
+      - name: "OPCOM Gross Money Cost"
+        unique_id: opcom_gross_money_cost
+        unit_of_measurement: "RON"
+        icon: mdi:cash-minus
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'cost')
+             | float(0) | round(2) }}
+
+      - name: "OPCOM Gross Money Net"
+        unique_id: opcom_gross_money_net
+        unit_of_measurement: "RON"
+        icon: mdi:cash-multiple
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'net')
+             | float(0) | round(2) }}
+
+      - name: "OPCOM Gross Money Day"
+        unique_id: opcom_gross_money_day_str
+        icon: mdi:calendar-check
+        state: "{{ state_attr('sensor.opcom_gross_money_raw', 'day') }}"
+
+      - name: "OPCOM Gross Money Slots Missing"
+        unique_id: opcom_gross_money_slots_missing
+        icon: mdi:alert-circle-outline
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'slots_missing')
+             | int(0) }}
+
+      - name: "OPCOM Gross Money Generated At"
+        unique_id: opcom_gross_money_generated_at
+        icon: mdi:clock-outline
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'generated_at') }}
+
+      # -------------------- Monthly totals --------------------
+      - name: "OPCOM Gross Money Month"
+        unique_id: opcom_gross_money_month_str
+        icon: mdi:calendar-month
+        state: "{{ state_attr('sensor.opcom_gross_money_raw', 'month') }}"
+
+      - name: "OPCOM Gross Money Month Export kWh"
+        unique_id: opcom_gross_money_month_export_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'month_export_kwh')
+             | float(0) | round(3) }}
+
+      - name: "OPCOM Gross Money Month Import kWh"
+        unique_id: opcom_gross_money_month_import_kwh
+        unit_of_measurement: "kWh"
+        device_class: energy
+        state_class: total_increasing
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'month_import_kwh')
+             | float(0) | round(3) }}
+
+      - name: "OPCOM Gross Money Month Revenue"
+        unique_id: opcom_gross_money_month_revenue
+        unit_of_measurement: "RON"
+        icon: mdi:cash-plus
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'month_revenue')
+             | float(0) | round(2) }}
+
+      - name: "OPCOM Gross Money Month Cost"
+        unique_id: opcom_gross_money_month_cost
+        unit_of_measurement: "RON"
+        icon: mdi:cash-minus
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'month_cost')
+             | float(0) | round(2) }}
+
+      - name: "OPCOM Gross Money Month Net"
+        unique_id: opcom_gross_money_month_net
+        unit_of_measurement: "RON"
+        icon: mdi:cash-multiple
+        state: >-
+          {{ state_attr('sensor.opcom_gross_money_raw', 'month_net')
+             | float(0) | round(2) }}
+
+# -----------------------------------------------------------------------------
+# Scripts — orchestration
+# -----------------------------------------------------------------------------
+script:
+  # Full recalculation: mark busy -> run calc -> update sensor -> unmark busy.
+  opcom_gross_money_recalculate:
+    alias: "OPCOM - Recalculate Gross Money"
+    mode: restart
+    sequence:
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_gross_money_busy
+      - service: shell_command.opcom_gross_money_calc
+        data:
+          day: "{{ states('input_datetime.opcom_gross_money_day') }}"
+      - delay: "00:00:02"
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_gross_money_raw
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_gross_money_busy
+
+  # FORCE full rebuild: wipes ALL cache files for the picked day's month,
+  # then recomputes the day and the whole month from scratch. Use this when
+  # totals look wrong or after script logic changes.
+  opcom_gross_money_force_rebuild:
+    alias: "OPCOM - Force Rebuild Gross Money (wipe cache)"
+    mode: restart
+    sequence:
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_gross_money_busy
+
+      # Delete cache files for the picked day's month (e.g. 2026-09-*.json)
+      # Uses find with -name pattern based on the selected date's YYYY-MM.
+      - variables:
+          ym: >-
+            {{ states('input_datetime.opcom_gross_money_day')[:7] }}
+      - service: shell_command.opcom_gross_money_wipe_cache
+        data:
+          ym: "{{ ym }}"
+
+      # Run the calc with --rebuild-cache to be extra sure.
+      - service: shell_command.opcom_gross_money_rebuild
+        data:
+          day: "{{ states('input_datetime.opcom_gross_money_day') }}"
+
+      - delay: "00:00:03"
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_gross_money_raw
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_gross_money_busy
+
+  # Convenience: jump the picker to today, then recompute.
+  opcom_gross_money_set_today:
+    alias: "OPCOM - Set Gross Money day to today"
+    sequence:
+      - service: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.opcom_gross_money_day
+        data:
+          date: "{{ now().strftime('%Y-%m-%d') }}"
+
+  # Shift the picker by +/- N days, then recompute.
+  opcom_gross_money_shift_day:
+    alias: "OPCOM - Shift Gross Money day"
+    fields:
+      offset:
+        description: "Number of days to add (negative = go back)"
+        example: "-1"
+    sequence:
+      - variables:
+          current: "{{ states('input_datetime.opcom_gross_money_day') }}"
+          shifted: >-
+            {{ (as_datetime(current) + timedelta(days=offset | int(0)))
+               .strftime('%Y-%m-%d') }}
+      - service: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.opcom_gross_money_day
+        data:
+          date: "{{ shifted }}"
+
+# -----------------------------------------------------------------------------
+# Automations
+# -----------------------------------------------------------------------------
+automation:
+  # Recompute whenever the day picker changes.
+  - id: opcom_gross_money_on_day_change
+    alias: "OPCOM Gross Money - Recompute on day change"
+    mode: restart
+    trigger:
+      - platform: state
+        entity_id: input_datetime.opcom_gross_money_day
+    action:
+      - service: script.opcom_gross_money_recalculate
+
+  # On HA startup: default picker to today, then recompute.
+  - id: opcom_gross_money_on_startup
+    alias: "OPCOM Gross Money - Init on startup"
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    action:
+      - service: script.opcom_gross_money_set_today
+      - delay: "00:00:02"
+      - service: script.opcom_gross_money_recalculate
+
+  # At local midnight: if picker is on "yesterday" (i.e. was today), keep it
+  # rolling to the new today. If user picked a specific past day, leave alone.
+  - id: opcom_gross_money_midnight_roll
+    alias: "OPCOM Gross Money - Roll to new day at midnight"
+    mode: single
+    trigger:
+      - platform: time
+        at: "00:00:30"
+    condition:
+      # Only auto-roll if the picker was set to what is now yesterday.
+      - condition: template
+        value_template: >-
+          {{ states('input_datetime.opcom_gross_money_day')
+             == (now() - timedelta(days=1)).strftime('%Y-%m-%d') }}
+    action:
+      - service: script.opcom_gross_money_set_today
+
+  # Auto-refresh: every 5 min, if the picker is set to today, recompute.
+  # Past days don't need refreshing.
+  - id: opcom_gross_money_periodic_refresh
+    alias: "OPCOM Gross Money - Periodic refresh (today only)"
+    mode: restart
+    trigger:
+      - platform: time_pattern
+        minutes: "/5"
+    condition:
+      - condition: template
+        value_template: >-
+          {{ states('input_datetime.opcom_gross_money_day')
+             == now().strftime('%Y-%m-%d') }}
+    action:
+      - service: script.opcom_gross_money_recalculate
