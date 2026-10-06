@@ -907,17 +907,24 @@ views:
           &nbsp;|&nbsp; Full history: /config/packages/opcom/scripts/opcom_log_cache/
           </div>
 
+      # -----------------------------------------------------------------------
+      # Slots: single-slot queue model (2026-11) means only Solis slot 1 is
+      # ever written. Slots 2-6 are forced empty by opcom_apply_discharge/charge
+      # scripts. So we show just one row per direction:
+      #   Discharge -> switch.grid_time_of_use_discharge_period_1_2
+      #   Charge    -> switch.grid_time_of_use_charging_period_1_2
+      # -----------------------------------------------------------------------
       - type: entities
-        title: Discharge Slots
+        title: Slots
         show_header_toggle: false
         state_color: true
         card_mod:
           style:
             hui-generic-entity-row $: |
               .info, .info.pointer {
-                flex: 0 0 44px !important;
-                min-width: 44px !important;
-                max-width: 44px !important;
+                flex: 0 0 80px !important;
+                min-width: 80px !important;
+                max-width: 80px !important;
                 margin-left: -6px !important;
               }
             multiple-entity-row$: |
@@ -933,7 +940,7 @@ views:
         entities:
           - type: custom:multiple-entity-row
             entity: switch.grid_time_of_use_discharge_period_1_2
-            name: S1
+            name: Discharge
             show_state: false
             toggle: true
             icon: mdi:battery-arrow-up
@@ -951,127 +958,8 @@ views:
                   time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
                 name: End
           - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_2_2
-            name: S2
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_2
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_2
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_3_2
-            name: S3
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_3
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_3
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_4_2
-            name: S4
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_4
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_4
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_5_2
-            name: S5
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_5
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_5
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_6_2
-            name: S6
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_6
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_6
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
-                name: End
-      - type: entities
-        title: Charge Slots
-        show_header_toggle: false
-        state_color: true
-        card_mod:
-          style:
-            hui-generic-entity-row $: |
-              .info, .info.pointer {
-                flex: 0 0 44px !important;
-                min-width: 44px !important;
-                max-width: 44px !important;
-                margin-left: -6px !important;
-              }
-            multiple-entity-row$: |
-              .entities-row {
-                justify-content: flex-end !important;
-                gap: 14px !important;
-              }
-              .entity {
-                min-width: 64px !important;
-                width: 64px !important;
-                text-align: center !important;
-              }
-        entities:
-          - type: custom:multiple-entity-row
             entity: switch.grid_time_of_use_charging_period_1_2
-            name: S1
+            name: Charge
             show_state: false
             toggle: true
             icon: mdi:battery-arrow-down
@@ -1085,91 +973,6 @@ views:
               - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
                 name: Start
               - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_2_2
-            name: S2
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_2
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_2
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_3_2
-            name: S3
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_3
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_3
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_4_2
-            name: S4
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_4
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_4
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_5_2
-            name: S5
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_5
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_5
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_6_2
-            name: S6
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
-            entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_6
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_6
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6
                 name: End
       - type: logbook
         title: Action Log (live, most recent first)
@@ -1189,42 +992,14 @@ views:
           - sensor.opcom_is_charging
           - input_boolean.opcom_auto_discharge
           - input_boolean.opcom_auto_charge
+          # Only slot 1 is used (single-slot queue model). Slots 2-6 are
+          # always empty, so no point tracking them in the logbook.
           - switch.grid_time_of_use_discharge_period_1_2
-          - switch.grid_time_of_use_discharge_period_2_2
-          - switch.grid_time_of_use_discharge_period_3_2
-          - switch.grid_time_of_use_discharge_period_4_2
-          - switch.grid_time_of_use_discharge_period_5_2
-          - switch.grid_time_of_use_discharge_period_6_2
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_2
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_3
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_4
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_5
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_6
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_2
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_3
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_4
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_5
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_6
           - switch.grid_time_of_use_charging_period_1_2
-          - switch.grid_time_of_use_charging_period_2_2
-          - switch.grid_time_of_use_charging_period_3_2
-          - switch.grid_time_of_use_charging_period_4_2
-          - switch.grid_time_of_use_charging_period_5_2
-          - switch.grid_time_of_use_charging_period_6_2
           - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_2
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_3
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_4
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_5
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_6
           - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_2
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_3
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_4
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_5
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_6
     type: masonry
     title: OPCOM Status/Debug
     path: opcom-status

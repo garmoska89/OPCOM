@@ -1,6 +1,4 @@
 # =============================================================================
-# Copyright (c) 2026 Iulian Radu. All rights reserved.
-# =============================================================================
 # OPCOM Debug Package (Step 2 - with fetch probe + recalc reason inference)
 # =============================================================================
 # Adds observability WITHOUT changing existing behaviour:

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 Iulian Radu. All rights reserved.
 """
 OPCOM Battery Schedule Calculator (Charge & Discharge)
 

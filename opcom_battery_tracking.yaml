@@ -1,6 +1,4 @@
 # =============================================================================
-# Copyright (c) 2026 Iulian Radu. All rights reserved.
-# =============================================================================
 # OPCOM Battery Energy Tracking
 # =============================================================================
 # Tracks energy injected to / consumed from grid and associated revenue/cost.
