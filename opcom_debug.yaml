@@ -1,4 +1,6 @@
 # =============================================================================
+# Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327
+# =============================================================================
 # OPCOM Debug Package (Step 2 - with fetch probe + recalc reason inference)
 # =============================================================================
 # Adds observability WITHOUT changing existing behaviour:

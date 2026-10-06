@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327
 """
 OPCOM Battery Schedule Calculator (Charge & Discharge)
 

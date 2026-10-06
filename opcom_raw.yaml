@@ -1,4 +1,6 @@
 # =============================================================================
+# Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327
+# =============================================================================
 # OPCOM Raw Data Sensor + Smart Polling
 # =============================================================================
 # Fetches OPCOM PZU 15-minute electricity prices via curl.

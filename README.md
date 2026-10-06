@@ -1,5 +1,7 @@
 # OPCOM Battery Optimizer for Home Assistant
 
+*Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327*
+
 A complete Home Assistant integration that fetches Romanian electricity spot
 prices from OPCOM (PZU 15-minute market), optimizes battery charge/discharge
 schedules to maximize profit, and controls a Solis inverter via Modbus.
