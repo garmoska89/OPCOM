@@ -133,36 +133,83 @@ template:
 
   - sensor:
       # ---- Is the inverter currently discharging? ----
-      # SINGLE-SLOT model: only Solis slot 1 is ever used. We trust the
-      # inverter's own switch + time registers as the source of truth. The
-      # schedule-based fallback is no longer needed since we always keep slot 1
-      # synced to the first-in-queue window.
+      # Reads the USER-SELECTED discharge switch/start/end entities (from the
+      # input_text helpers populated via dashboard). If inverter is not Solis
+      # or any helper is empty/unknown, this sensor is 'off' (safe default -
+      # queue-advance automations won't misfire).
       - name: "OPCOM Is Discharging"
         unique_id: opcom_is_discharging
         state: >-
-          {% set now_t = now().strftime('%H:%M') %}
-          {% set s = states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') | default('00:00:00') %}
-          {% set e = states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') | default('00:00:00') %}
-          {{ 'on' if (is_state('switch.grid_time_of_use_discharge_period_1_2', 'on')
-                      and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+          {% set inv = states('input_select.opcom_inverter_type') %}
+          {% set sw_e = states('input_text.opcom_discharge_switch_entity') %}
+          {% set st_e = states('input_text.opcom_discharge_start_entity') %}
+          {% set en_e = states('input_text.opcom_discharge_end_entity') %}
+          {% set ok = inv == 'Solis' and sw_e and st_e and en_e
+                      and states(sw_e) not in ['unknown','unavailable']
+                      and states(st_e) not in ['unknown','unavailable']
+                      and states(en_e) not in ['unknown','unavailable'] %}
+          {% if not ok %}
+            off
+          {% else %}
+            {% set now_t = now().strftime('%H:%M') %}
+            {% set s = states(st_e) | default('00:00:00') %}
+            {% set e = states(en_e) | default('00:00:00') %}
+            {{ 'on' if (is_state(sw_e, 'on')
+                        and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+          {% endif %}
 
       # ---- Is the inverter currently charging? ----
       - name: "OPCOM Is Charging"
         unique_id: opcom_is_charging
         state: >-
-          {% set now_t = now().strftime('%H:%M') %}
-          {% set s = states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') | default('00:00:00') %}
-          {% set e = states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') | default('00:00:00') %}
-          {{ 'on' if (is_state('switch.grid_time_of_use_charging_period_1_2', 'on')
-                      and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+          {% set inv = states('input_select.opcom_inverter_type') %}
+          {% set sw_e = states('input_text.opcom_charge_switch_entity') %}
+          {% set st_e = states('input_text.opcom_charge_start_entity') %}
+          {% set en_e = states('input_text.opcom_charge_end_entity') %}
+          {% set ok = inv == 'Solis' and sw_e and st_e and en_e
+                      and states(sw_e) not in ['unknown','unavailable']
+                      and states(st_e) not in ['unknown','unavailable']
+                      and states(en_e) not in ['unknown','unavailable'] %}
+          {% if not ok %}
+            off
+          {% else %}
+            {% set now_t = now().strftime('%H:%M') %}
+            {% set s = states(st_e) | default('00:00:00') %}
+            {% set e = states(en_e) | default('00:00:00') %}
+            {{ 'on' if (is_state(sw_e, 'on')
+                        and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+          {% endif %}
 
 # ---------------------------------------------------------------------------
 # Scripts
 # ---------------------------------------------------------------------------
+# INVERTER / DYNAMIC-ENTITY GATE (2026-11 refactor)
+# ---------------------------------------------------------------------------
+# Every apply/wipe/safety script below checks TWO things before writing to any
+# physical entity:
+#
+#   1. input_select.opcom_inverter_type == "Solis"
+#      -> currently the only brand with slot-apply logic. "None" (default)
+#         and "Deye" cause ALL writes to be skipped silently.
+#
+#   2. All 5 input_text.opcom_{side}_{field}_entity helpers for the given
+#      side (discharge or charge) are non-empty AND resolve to a known
+#      entity in HA (states(x) not in unknown/unavailable/empty).
+#      -> missing or typo'd helpers cause the write to be skipped silently.
+#
+# The optimizer runs regardless (sensor.opcom_schedule is always populated).
+# Only the write-to-hardware step is gated. This way:
+#   - fresh install (inverter=None, helpers empty) -> calc runs, nothing writes
+#   - Deye selected -> calc runs, nothing writes (placeholder for Deye logic)
+#   - Solis selected but helpers blank -> calc runs, nothing writes (safe)
+#   - Solis selected + all 5 helpers valid -> full apply flow as before
+# ---------------------------------------------------------------------------
 script:
   # ---- Full recalculation + queue advance -------------------------------------
   # Runs the optimizer, then applies the next-upcoming window from the queue
-  # to Solis slot 1. Ensures slots 2-6 stay empty.
+  # to the user-selected inverter's slot 1 entities. The apply scripts below
+  # internally gate on inverter_type + entity validity -- opcom_recalculate
+  # itself always runs the calc so the schedule sensor stays current.
   opcom_recalculate:
     alias: "OPCOM - Recalculate Schedule"
     sequence:
@@ -180,6 +227,8 @@ script:
           entity_id: input_boolean.opcom_schedule_refresh
       - delay: "00:00:02"
       # Apply (writes next window to slot 1 if auto on; wipes if off)
+      # These scripts internally skip all writes if inverter != Solis or if
+      # any of the 5 per-side entity helpers is empty / unknown.
       - if:
           - condition: state
             entity_id: input_boolean.opcom_auto_discharge
@@ -219,12 +268,40 @@ script:
       - service: input_boolean.turn_off
         target:
           entity_id: input_boolean.opcom_discharge_apply_wrote
+      # ---------- Inverter + dynamic-entity gate ----------
+      # Resolve all 5 user-selected target entities from input_text helpers.
+      # If any is empty / unknown, write_ok becomes false -> no writes.
+      # If inverter is not Solis, writes are skipped (Deye = calc only).
+      - variables:
+          inv: "{{ states('input_select.opcom_inverter_type') }}"
+          sw_e: "{{ states('input_text.opcom_discharge_switch_entity') }}"
+          st_e: "{{ states('input_text.opcom_discharge_start_entity') }}"
+          en_e: "{{ states('input_text.opcom_discharge_end_entity') }}"
+          cu_e: "{{ states('input_text.opcom_discharge_current_entity') }}"
+          sc_e: "{{ states('input_text.opcom_discharge_socoff_entity') }}"
+          entities_ok: >-
+            {{ sw_e and st_e and en_e and cu_e and sc_e
+               and sw_e not in ['unknown','unavailable']
+               and st_e not in ['unknown','unavailable']
+               and en_e not in ['unknown','unavailable']
+               and cu_e not in ['unknown','unavailable']
+               and sc_e not in ['unknown','unavailable']
+               and states(sw_e) not in ['unknown','unavailable']
+               and states(st_e) not in ['unknown','unavailable']
+               and states(en_e) not in ['unknown','unavailable']
+               and states(cu_e) not in ['unknown','unavailable']
+               and states(sc_e) not in ['unknown','unavailable'] }}
+          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+      # If writes are not allowed, exit silently (calc already ran; no hardware action).
+      - if:
+          - condition: template
+            value_template: "{{ not write_ok }}"
+        then:
+          - stop: "Inverter not Solis or discharge entities not fully configured - skipping writes"
+      # ---------- End gate; from here on we KNOW it's Solis + valid entities ----------
       # Pick the FIRST window in the queue (earliest start-time).
       # The optimizer already excludes completed intervals, so periods[0] is
       # always the earliest future window regardless of today/tomorrow.
-      # The Solis inverter stores HH:MM start/end and compares against its own
-      # 24h clock -- it will start automatically when the clock matches, so
-      # writing tomorrow's time ahead of midnight is fine.
       - variables:
           periods: >-
             {{ (state_attr('sensor.opcom_schedule', 'discharge') or {}).get('periods', []) }}
@@ -232,12 +309,12 @@ script:
           next_window: "{{ periods[0] if periods and periods | length > 0 else none }}"
           max_a: "{{ states('input_number.opcom_battery_max_discharge_a') | float(200) }}"
           min_soc: "{{ states('input_number.opcom_battery_min_soc') | float(20) }}"
-          # Current Solis slot 1 values
-          actual_start: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') }}"
-          actual_end: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') }}"
-          actual_current: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1') | float(0) }}"
-          actual_cutoff: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1') | float(0) }}"
-          actual_switch: "{{ states('switch.grid_time_of_use_discharge_period_1_2') }}"
+          # Current slot values -- read from the USER-SELECTED entities
+          actual_start: "{{ states(st_e) }}"
+          actual_end: "{{ states(en_e) }}"
+          actual_current: "{{ states(cu_e) | float(0) }}"
+          actual_cutoff: "{{ states(sc_e) | float(0) }}"
+          actual_switch: "{{ states(sw_e) }}"
       # If no next window, wipe slot 1 (nothing to discharge)
       - if:
           - condition: template
@@ -245,7 +322,7 @@ script:
         then:
           - service: script.opcom_wipe_discharge_slot1
         else:
-          # Write the next window to slot 1
+          # Write the next window to the user-selected slot
           - variables:
               expected_start: "{{ next_window.start }}:00"
               expected_end: "{{ next_window.end }}:00"
@@ -255,7 +332,7 @@ script:
                    actual_current == max_a | float and
                    actual_cutoff == min_soc | float and
                    actual_switch == 'on' }}
-              # Is slot 1 currently active? (switch on + now within window)
+              # Is slot currently active? (switch on + now within window)
               slot_is_active: >-
                 {{ actual_switch == 'on' and
                    actual_start != '00:00:00' and actual_end != '00:00:00' and
@@ -278,42 +355,42 @@ script:
                           entity_id: input_boolean.opcom_discharge_apply_wrote
                       - service: time.set_value
                         target:
-                          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+                          entity_id: "{{ en_e }}"
                         data:
                           time: "{{ expected_end }}"
                 else:
-                  # INACTIVE: write all 5 registers for slot 1
+                  # INACTIVE: write all 5 registers to the user-selected slot
                   - service: input_boolean.turn_on
                     target:
                       entity_id: input_boolean.opcom_discharge_apply_wrote
                   - service: time.set_value
                     target:
-                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+                      entity_id: "{{ st_e }}"
                     data:
                       time: "{{ expected_start }}"
                   - delay: "00:00:01"
                   - service: time.set_value
                     target:
-                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+                      entity_id: "{{ en_e }}"
                     data:
                       time: "{{ expected_end }}"
                   - delay: "00:00:01"
                   - service: number.set_value
                     target:
-                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1
+                      entity_id: "{{ cu_e }}"
                     data:
                       value: "{{ max_a }}"
                   - delay: "00:00:01"
                   - service: number.set_value
                     target:
-                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
+                      entity_id: "{{ sc_e }}"
                     data:
                       value: "{{ min_soc }}"
                   - delay: "00:00:01"
                   - service: switch.turn_on
                     target:
-                      entity_id: switch.grid_time_of_use_discharge_period_1_2
-      # Always ensure slots 2-6 are empty
+                      entity_id: "{{ sw_e }}"
+      # Always ensure slots 2-6 are empty (Solis-specific, hardcoded)
       - service: script.opcom_ensure_slots_2_to_6_empty_discharge
 
   # ---- Apply CHARGE: mirror of apply discharge, slot 1 only ------------------
@@ -323,6 +400,33 @@ script:
       - service: input_boolean.turn_off
         target:
           entity_id: input_boolean.opcom_charge_apply_wrote
+      # ---------- Inverter + dynamic-entity gate (mirror of discharge) ----------
+      - variables:
+          inv: "{{ states('input_select.opcom_inverter_type') }}"
+          sw_e: "{{ states('input_text.opcom_charge_switch_entity') }}"
+          st_e: "{{ states('input_text.opcom_charge_start_entity') }}"
+          en_e: "{{ states('input_text.opcom_charge_end_entity') }}"
+          cu_e: "{{ states('input_text.opcom_charge_current_entity') }}"
+          sc_e: "{{ states('input_text.opcom_charge_socoff_entity') }}"
+          entities_ok: >-
+            {{ sw_e and st_e and en_e and cu_e and sc_e
+               and sw_e not in ['unknown','unavailable']
+               and st_e not in ['unknown','unavailable']
+               and en_e not in ['unknown','unavailable']
+               and cu_e not in ['unknown','unavailable']
+               and sc_e not in ['unknown','unavailable']
+               and states(sw_e) not in ['unknown','unavailable']
+               and states(st_e) not in ['unknown','unavailable']
+               and states(en_e) not in ['unknown','unavailable']
+               and states(cu_e) not in ['unknown','unavailable']
+               and states(sc_e) not in ['unknown','unavailable'] }}
+          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+      - if:
+          - condition: template
+            value_template: "{{ not write_ok }}"
+        then:
+          - stop: "Inverter not Solis or charge entities not fully configured - skipping writes"
+      # ---------- End gate ----------
       # Pick the FIRST window in the queue (same logic as discharge above).
       - variables:
           periods: >-
@@ -331,11 +435,11 @@ script:
           next_window: "{{ periods[0] if periods and periods | length > 0 else none }}"
           max_a: "{{ states('input_number.opcom_max_charge_current_a') | float(100) }}"
           target_soc: "{{ states('input_number.opcom_charge_target_soc') | float(80) }}"
-          actual_start: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') }}"
-          actual_end: "{{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') }}"
-          actual_current: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1') | float(0) }}"
-          actual_cutoff: "{{ states('number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1') | float(0) }}"
-          actual_switch: "{{ states('switch.grid_time_of_use_charging_period_1_2') }}"
+          actual_start: "{{ states(st_e) }}"
+          actual_end: "{{ states(en_e) }}"
+          actual_current: "{{ states(cu_e) | float(0) }}"
+          actual_cutoff: "{{ states(sc_e) | float(0) }}"
+          actual_switch: "{{ states(sw_e) }}"
       - if:
           - condition: template
             value_template: "{{ next_window == none }}"
@@ -372,7 +476,7 @@ script:
                           entity_id: input_boolean.opcom_charge_apply_wrote
                       - service: time.set_value
                         target:
-                          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+                          entity_id: "{{ en_e }}"
                         data:
                           time: "{{ expected_end }}"
                 else:
@@ -381,50 +485,68 @@ script:
                       entity_id: input_boolean.opcom_charge_apply_wrote
                   - service: time.set_value
                     target:
-                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+                      entity_id: "{{ st_e }}"
                     data:
                       time: "{{ expected_start }}"
                   - delay: "00:00:01"
                   - service: time.set_value
                     target:
-                      entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+                      entity_id: "{{ en_e }}"
                     data:
                       time: "{{ expected_end }}"
                   - delay: "00:00:01"
                   - service: number.set_value
                     target:
-                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1
+                      entity_id: "{{ cu_e }}"
                     data:
                       value: "{{ max_a }}"
                   - delay: "00:00:01"
                   - service: number.set_value
                     target:
-                      entity_id: number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1
+                      entity_id: "{{ sc_e }}"
                     data:
                       value: "{{ target_soc }}"
                   - delay: "00:00:01"
                   - service: switch.turn_on
                     target:
-                      entity_id: switch.grid_time_of_use_charging_period_1_2
+                      entity_id: "{{ sw_e }}"
       - service: script.opcom_ensure_slots_2_to_6_empty_charge
 
   # ---- Wipe DISCHARGE slot 1 (sets to inactive state) ------------------------
+  # Gated by inverter + the 3 time/switch helpers (current + socoff not needed
+  # for wipe since we only null-out time + turn switch off).
   opcom_wipe_discharge_slot1:
     alias: "OPCOM - Wipe Discharge Slot 1"
     sequence:
+      - variables:
+          inv: "{{ states('input_select.opcom_inverter_type') }}"
+          sw_e: "{{ states('input_text.opcom_discharge_switch_entity') }}"
+          st_e: "{{ states('input_text.opcom_discharge_start_entity') }}"
+          en_e: "{{ states('input_text.opcom_discharge_end_entity') }}"
+          entities_ok: >-
+            {{ sw_e and st_e and en_e
+               and states(sw_e) not in ['unknown','unavailable']
+               and states(st_e) not in ['unknown','unavailable']
+               and states(en_e) not in ['unknown','unavailable'] }}
+          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+      - if:
+          - condition: template
+            value_template: "{{ not write_ok }}"
+        then:
+          - stop: "Inverter not Solis or discharge switch/start/end entities not configured - skipping wipe"
       - service: switch.turn_off
         target:
-          entity_id: switch.grid_time_of_use_discharge_period_1_2
+          entity_id: "{{ sw_e }}"
       - delay: "00:00:01"
       - service: time.set_value
         target:
-          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
+          entity_id: "{{ st_e }}"
         data:
           time: "00:00:00"
       - delay: "00:00:01"
       - service: time.set_value
         target:
-          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
+          entity_id: "{{ en_e }}"
         data:
           time: "00:00:00"
 
@@ -432,28 +554,51 @@ script:
   opcom_wipe_charge_slot1:
     alias: "OPCOM - Wipe Charge Slot 1"
     sequence:
+      - variables:
+          inv: "{{ states('input_select.opcom_inverter_type') }}"
+          sw_e: "{{ states('input_text.opcom_charge_switch_entity') }}"
+          st_e: "{{ states('input_text.opcom_charge_start_entity') }}"
+          en_e: "{{ states('input_text.opcom_charge_end_entity') }}"
+          entities_ok: >-
+            {{ sw_e and st_e and en_e
+               and states(sw_e) not in ['unknown','unavailable']
+               and states(st_e) not in ['unknown','unavailable']
+               and states(en_e) not in ['unknown','unavailable'] }}
+          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+      - if:
+          - condition: template
+            value_template: "{{ not write_ok }}"
+        then:
+          - stop: "Inverter not Solis or charge switch/start/end entities not configured - skipping wipe"
       - service: switch.turn_off
         target:
-          entity_id: switch.grid_time_of_use_charging_period_1_2
+          entity_id: "{{ sw_e }}"
       - delay: "00:00:01"
       - service: time.set_value
         target:
-          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
+          entity_id: "{{ st_e }}"
         data:
           time: "00:00:00"
       - delay: "00:00:01"
       - service: time.set_value
         target:
-          entity_id: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+          entity_id: "{{ en_e }}"
         data:
           time: "00:00:00"
 
   # ---- Ensure DISCHARGE slots 2-6 stay empty ---------------------------------
   # Loops over slots 2-6, writes 00:00 + switch off if any field is not already
   # at the inactive state. Skip-if-unchanged keeps this cheap.
+  # SOLIS-SPECIFIC: entity names are hardcoded to Solis multi-slot layout.
+  # Skipped entirely if inverter is not Solis.
   opcom_ensure_slots_2_to_6_empty_discharge:
     alias: "OPCOM - Ensure Discharge Slots 2-6 Empty"
     sequence:
+      - if:
+          - condition: template
+            value_template: "{{ not is_state('input_select.opcom_inverter_type', 'Solis') }}"
+        then:
+          - stop: "Inverter is not Solis - skipping slots 2-6 wipe"
       - repeat:
           count: 5
           sequence:
@@ -487,9 +632,15 @@ script:
                     time: "00:00:00"
 
   # ---- Ensure CHARGE slots 2-6 stay empty ------------------------------------
+  # SOLIS-SPECIFIC (same reasoning as discharge version).
   opcom_ensure_slots_2_to_6_empty_charge:
     alias: "OPCOM - Ensure Charge Slots 2-6 Empty"
     sequence:
+      - if:
+          - condition: template
+            value_template: "{{ not is_state('input_select.opcom_inverter_type', 'Solis') }}"
+        then:
+          - stop: "Inverter is not Solis - skipping slots 2-6 wipe"
       - repeat:
           count: 5
           sequence:
@@ -702,6 +853,10 @@ automation:
   # Fires when SoC drops below min_soc. Wipes ONLY slot 1 (slots 2-6 already empty).
   # Queue naturally re-evaluates on next recalc tick; if SoC remains below min,
   # the optimizer returns status=skip and nothing new gets written.
+  # SOLIS-GATED: trigger is on the Solis SoC sensor; condition also enforces
+  # inverter_type == Solis so no-op if user later switches brand with the
+  # Solis sensor still present. The wipe script is itself gated too (defense
+  # in depth) -- this condition just avoids the extra service call.
   - id: opcom_soc_safety_discharge
     alias: "OPCOM - Safety Discharge SoC Cutoff"
     trigger:
@@ -712,6 +867,9 @@ automation:
       - condition: state
         entity_id: input_boolean.opcom_auto_discharge
         state: "on"
+      - condition: state
+        entity_id: input_select.opcom_inverter_type
+        state: "Solis"
     action:
       - service: script.opcom_wipe_discharge_slot1
       - if:
@@ -737,6 +895,9 @@ automation:
       - condition: state
         entity_id: input_boolean.opcom_auto_charge
         state: "on"
+      - condition: state
+        entity_id: input_select.opcom_inverter_type
+        state: "Solis"
     action:
       - service: script.opcom_wipe_charge_slot1
       - if:
@@ -752,6 +913,8 @@ automation:
                 reached target. Charge disabled.
 
   # ---- Update slot 1 cut-off SoC when min_soc slider changes -----------------
+  # Writes to the user-selected discharge SoC cut-off entity. Gated by inverter
+  # type and helper presence to stay safe for Deye/None.
   - id: opcom_update_discharge_cutoff_soc
     alias: "OPCOM - Update Discharge Cut-off SoC"
     trigger:
@@ -761,9 +924,16 @@ automation:
       - condition: state
         entity_id: input_boolean.opcom_auto_discharge
         state: "on"
+      - condition: state
+        entity_id: input_select.opcom_inverter_type
+        state: "Solis"
+      - condition: template
+        value_template: >-
+          {% set e = states('input_text.opcom_discharge_socoff_entity') %}
+          {{ e and states(e) not in ['unknown','unavailable'] }}
     action:
       - service: number.set_value
         target:
-          entity_id: number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
+          entity_id: "{{ states('input_text.opcom_discharge_socoff_entity') }}"
         data:
           value: "{{ states('input_number.opcom_battery_min_soc') | float(20) }}"

@@ -39,18 +39,25 @@ views:
                   %} {% set voltage =
                   states('sensor.solis_s6_eh3p_master_battery_voltage') %} {%
                   set is_disch = states('sensor.opcom_is_discharging') %} {% set
-                  is_chrg = states('sensor.opcom_is_charging') %}
-                  {% set act = states('sensor.opcom_fetch_activity') %}
-                  {% set hlt = states('sensor.opcom_fetch_health') %}
-                  {% if act and act.startswith('READING') %}<font color="#F57F17"><b>&#128260; READING FROM OPCOM: {{ act | replace('READING ', '') }}</b></font>
-                  {%- elif hlt == 'OK_HAVE_TOMORROW' %}<font color="#4CAF50">&#10003; OPCOM: have tomorrow (polling paused)</font>
-                  {%- elif hlt == 'NEW_DAY' %}<font color="#4CAF50"><b>&#10003; OPCOM: new-day data just arrived</b></font>
-                  {%- elif hlt == 'OK_WAITING' %}<font color="#2196F3">&#8987; OPCOM: waiting for tomorrow's prices</font>
-                  {%- elif hlt == 'STALE' %}<font color="#FF9800"><b>&#9888; OPCOM: STALE (no fetch in > 2&times;interval)</b></font>
-                  {%- elif hlt == 'NO_TODAY' %}<font color="#FF9800"><b>&#9888; OPCOM: today's prices missing</b></font>
-                  {%- elif hlt == 'FETCH_ERROR' %}<font color="red"><b>&#10007; OPCOM: fetch error ({{ states('sensor.opcom_fetch_status') }})</b></font>
-                  {%- else %}<font color="#9E9E9E">OPCOM: {{ hlt }}</font>
-                  {%- endif %}
+                  is_chrg = states('sensor.opcom_is_charging') %} {% set act =
+                  states('sensor.opcom_fetch_activity') %} {% set hlt =
+                  states('sensor.opcom_fetch_health') %} {% if act and
+                  act.startswith('READING') %}<font color="#F57F17"><b>&#128260;
+                  READING FROM OPCOM: {{ act | replace('READING ', '')
+                  }}</b></font> {%- elif hlt == 'OK_HAVE_TOMORROW' %}<font
+                  color="#4CAF50">&#10003; OPCOM: have tomorrow (polling
+                  paused)</font> {%- elif hlt == 'NEW_DAY' %}<font
+                  color="#4CAF50"><b>&#10003; OPCOM: new-day data just
+                  arrived</b></font> {%- elif hlt == 'OK_WAITING' %}<font
+                  color="#2196F3">&#8987; OPCOM: waiting for tomorrow's
+                  prices</font> {%- elif hlt == 'STALE' %}<font
+                  color="#FF9800"><b>&#9888; OPCOM: STALE (no fetch in >
+                  2&times;interval)</b></font> {%- elif hlt == 'NO_TODAY'
+                  %}<font color="#FF9800"><b>&#9888; OPCOM: today's prices
+                  missing</b></font> {%- elif hlt == 'FETCH_ERROR' %}<font
+                  color="red"><b>&#10007; OPCOM: fetch error ({{
+                  states('sensor.opcom_fetch_status') }})</b></font> {%- else
+                  %}<font color="#9E9E9E">OPCOM: {{ hlt }}</font> {%- endif %}
 
                   **OPCOM Battery Schedule**
 
@@ -234,7 +241,7 @@ views:
                     offset: -1
               - type: entity
                 entity: input_datetime.opcom_gross_money_day
-                name: ' '
+                name: " "
                 icon: mdi:calendar
               - type: button
                 show_name: false
@@ -762,89 +769,84 @@ views:
 
                   return data;
   - cards:
-      # -----------------------------------------------------------------------
-      # OPCOM fetch: live "reading now" banner (only visible during a fetch)
-      # -----------------------------------------------------------------------
-      # Uses binary_sensor.opcom_is_fetching (defined in opcom_debug.yaml)
-      # because Lovelace's built-in conditional card supports only entity-state
-      # equality, not template conditions.
       - type: conditional
         conditions:
           - entity: binary_sensor.opcom_is_fetching
-            state: "on"
+            state: 'on'
         card:
           type: markdown
           content: >-
-            <div style="background:#FFF59D;color:#000;padding:10px 14px;border-radius:6px;border-left:6px solid #F57F17;">
-            <b>&#128260; READING FROM OPCOM&hellip;</b>
-            &nbsp; source: <b>{{ state_attr('binary_sensor.opcom_is_fetching', 'source') or '--' }}</b>
-            &nbsp;|&nbsp; started: <b>{{ state_attr('binary_sensor.opcom_is_fetching', 'started_at') or '--' }}</b>
-            &nbsp;|&nbsp; elapsed:
-            {%- set s = state_attr('binary_sensor.opcom_is_fetching', 'started_at') %}
-            {%- if s %} <b>{{ (as_timestamp(now()) - as_timestamp(s)) | round(1) }}s</b>
-            {%- else %} <b>--</b>{% endif %}
-            </div>
-
-      # -----------------------------------------------------------------------
-      # OPCOM fetch: consolidated health + last activity + intervals
-      # -----------------------------------------------------------------------
+            <div style="background:#FFF59D;color:#000;padding:10px
+            14px;border-radius:6px;border-left:6px solid #F57F17;"> <b>&#128260;
+            READING FROM OPCOM&hellip;</b> &nbsp; source: <b>{{
+            state_attr('binary_sensor.opcom_is_fetching', 'source') or '--'
+            }}</b> &nbsp;|&nbsp; started: <b>{{
+            state_attr('binary_sensor.opcom_is_fetching', 'started_at') or '--'
+            }}</b> &nbsp;|&nbsp; elapsed: {%- set s =
+            state_attr('binary_sensor.opcom_is_fetching', 'started_at') %} {%-
+            if s %} <b>{{ (as_timestamp(now()) - as_timestamp(s)) | round(1)
+            }}s</b> {%- else %} <b>--</b>{% endif %} </div>
       - type: markdown
-        title: "OPCOM Fetch Health"
+        title: OPCOM Fetch Health
         content: >-
           ### OPCOM Fetch Status
 
-          **Health:**
-          {% set h = states('sensor.opcom_fetch_health') %}
-          {% if h == 'OK_HAVE_TOMORROW' %}<font color="#4CAF50"><b>{{ h }}</b></font> &mdash; polling paused, we have tomorrow
-          {%- elif h == 'NEW_DAY' %}<font color="#4CAF50"><b>{{ h }}</b></font> &mdash; fresh data just arrived
-          {%- elif h == 'OK_WAITING' %}<font color="#2196F3"><b>{{ h }}</b></font> &mdash; waiting for tomorrow's publication
-          {%- elif h == 'STALE' %}<font color="#FF9800"><b>{{ h }}</b></font> &mdash; no fresh fetch in > 2&times;fetch_interval
-          {%- elif h == 'NO_TODAY' %}<font color="#FF9800"><b>{{ h }}</b></font> &mdash; today's prices missing!
-          {%- elif h == 'FETCH_ERROR' %}<font color="red"><b>{{ h }}</b></font> &mdash; probe reports failure
-          {%- elif h == 'INIT' %}<font color="#9E9E9E">{{ h }}</font> &mdash; sensors not yet populated
-          {%- else %}{{ h }}
-          {%- endif %}
+          **Health:** {% set h = states('sensor.opcom_fetch_health') %} {% if h
+          == 'OK_HAVE_TOMORROW' %}<font color="#4CAF50"><b>{{ h }}</b></font>
+          &mdash; polling paused, we have tomorrow {%- elif h == 'NEW_DAY'
+          %}<font color="#4CAF50"><b>{{ h }}</b></font> &mdash; fresh data just
+          arrived {%- elif h == 'OK_WAITING' %}<font color="#2196F3"><b>{{ h
+          }}</b></font> &mdash; waiting for tomorrow's publication {%- elif h ==
+          'STALE' %}<font color="#FF9800"><b>{{ h }}</b></font> &mdash; no fresh
+          fetch in > 2&times;fetch_interval {%- elif h == 'NO_TODAY' %}<font
+          color="#FF9800"><b>{{ h }}</b></font> &mdash; today's prices missing!
+          {%- elif h == 'FETCH_ERROR' %}<font color="red"><b>{{ h }}</b></font>
+          &mdash; probe reports failure {%- elif h == 'INIT' %}<font
+          color="#9E9E9E">{{ h }}</font> &mdash; sensors not yet populated {%-
+          else %}{{ h }} {%- endif %}
 
-          **Today:** {{ state_attr('sensor.opcom_fetch_health', 'today_date_expected') }}
-          &rarr; {% if state_attr('sensor.opcom_fetch_health', 'today_available') == True or state_attr('sensor.opcom_fetch_health', 'today_available') == 'True' %}<font color="#4CAF50">latched</font>{% else %}<font color="red">missing</font>{% endif %}
-          &nbsp;|&nbsp;
-          **Tomorrow:** {{ state_attr('sensor.opcom_fetch_health', 'tomorrow_date_expected') }}
-          &rarr; {% if is_state('sensor.opcom_tomorrow_available', 'True') %}<font color="#4CAF50">latched</font>{% else %}<font color="#9E9E9E">not yet</font>{% endif %}
+          **Today:** {{ state_attr('sensor.opcom_fetch_health',
+          'today_date_expected') }} &rarr; {% if
+          state_attr('sensor.opcom_fetch_health', 'today_available') == True or
+          state_attr('sensor.opcom_fetch_health', 'today_available') == 'True'
+          %}<font color="#4CAF50">latched</font>{% else %}<font
+          color="red">missing</font>{% endif %} &nbsp;|&nbsp; **Tomorrow:** {{
+          state_attr('sensor.opcom_fetch_health', 'tomorrow_date_expected') }}
+          &rarr; {% if is_state('sensor.opcom_tomorrow_available', 'True')
+          %}<font color="#4CAF50">latched</font>{% else %}<font
+          color="#9E9E9E">not yet</font>{% endif %}
 
-          **OPCOM fetch:** every {{ states('input_number.opcom_fetch_interval_min') }} min
-          &mdash; {% if state_attr('sensor.opcom_fetch_health', 'polling_paused') %}<b>paused</b> (have tomorrow){% else %}<b>active</b>{% endif %}
-          &nbsp;|&nbsp;
-          **Battery recalc:** every {{ states('input_number.opcom_recalc_interval_min') }} min
-          &nbsp;|&nbsp;
-          **Raw data age:** {{ (state_attr('sensor.opcom_fetch_health', 'raw_data_age_s') | int(0)) // 60 }} min
+          **OPCOM fetch:** every {{
+          states('input_number.opcom_fetch_interval_min') }} min &mdash; {% if
+          state_attr('sensor.opcom_fetch_health', 'polling_paused')
+          %}<b>paused</b> (have tomorrow){% else %}<b>active</b>{% endif %}
+          &nbsp;|&nbsp; **Battery recalc:** every {{
+          states('input_number.opcom_recalc_interval_min') }} min &nbsp;|&nbsp;
+          **Raw data age:** {{ (state_attr('sensor.opcom_fetch_health',
+          'raw_data_age_s') | int(0)) // 60 }} min
 
-          **Last probe:**
-          {% set fs = states('sensor.opcom_fetch_status') %}
-          {% if fs.startswith('NEW_DAY') %}<font color="#4CAF50"><b>{{ fs }}</b></font>
-          {%- elif fs.startswith('SAME_DATA') %}<font color="#2196F3">{{ fs }}</font>
-          {%- elif fs.startswith('SKIPPED_HAVE_TOMORROW') %}<font color="#4CAF50">{{ fs }}</font>
-          {%- elif fs.startswith('NETWORK_DOWN') or fs.startswith('OPCOM_UNREACHABLE') or fs.startswith('PARSE_ERROR') %}<font color="red"><b>{{ fs }}</b></font>
-          {%- else %}{{ fs }}
-          {%- endif %}
-          &nbsp;|&nbsp;
-          **Fetch activity:**
-          {% set a = states('sensor.opcom_fetch_activity') %}
-          {% if a.startswith('READING') %}<font color="#F57F17"><b>&#128260; {{ a }}</b></font>
-          {%- elif a.startswith('OK') %}<font color="#4CAF50">&#10003; {{ a }}</font>
-          {%- elif a.startswith('SKIPPED') %}<font color="#2196F3">{{ a }}</font>
-          {%- elif a.startswith('ERROR') %}<font color="red"><b>&#10007; {{ a }}</b></font>
-          {%- else %}<font color="#9E9E9E">{{ a }}</font>
-          {%- endif %}
-          &nbsp;|&nbsp;
-          **Last duration:** {{ state_attr('sensor.opcom_fetch_activity', 'duration_s') | default(0) }} s
+          **Last probe:** {% set fs = states('sensor.opcom_fetch_status') %} {%
+          if fs.startswith('NEW_DAY') %}<font color="#4CAF50"><b>{{ fs
+          }}</b></font> {%- elif fs.startswith('SAME_DATA') %}<font
+          color="#2196F3">{{ fs }}</font> {%- elif
+          fs.startswith('SKIPPED_HAVE_TOMORROW') %}<font color="#4CAF50">{{ fs
+          }}</font> {%- elif fs.startswith('NETWORK_DOWN') or
+          fs.startswith('OPCOM_UNREACHABLE') or fs.startswith('PARSE_ERROR')
+          %}<font color="red"><b>{{ fs }}</b></font> {%- else %}{{ fs }} {%-
+          endif %} &nbsp;|&nbsp; **Fetch activity:** {% set a =
+          states('sensor.opcom_fetch_activity') %} {% if a.startswith('READING')
+          %}<font color="#F57F17"><b>&#128260; {{ a }}</b></font> {%- elif
+          a.startswith('OK') %}<font color="#4CAF50">&#10003; {{ a }}</font> {%-
+          elif a.startswith('SKIPPED') %}<font color="#2196F3">{{ a }}</font>
+          {%- elif a.startswith('ERROR') %}<font color="red"><b>&#10007; {{ a
+          }}</b></font> {%- else %}<font color="#9E9E9E">{{ a }}</font> {%-
+          endif %} &nbsp;|&nbsp; **Last duration:** {{
+          state_attr('sensor.opcom_fetch_activity', 'duration_s') | default(0)
+          }} s
 
           **OPCOM raw data date:** {{ states('sensor.opcom_raw_data') }}
-          &nbsp;|&nbsp;
-          **Schedule timestamp:** {{ states('sensor.opcom_schedule') }}
-
-      # -----------------------------------------------------------------------
-      # OPCOM fetch: manual controls (Fetch Now / Recalc Now / refresh helpers)
-      # -----------------------------------------------------------------------
+          &nbsp;|&nbsp; **Schedule timestamp:** {{
+          states('sensor.opcom_schedule') }}
       - type: horizontal-stack
         cards:
           - type: button
@@ -881,12 +883,8 @@ views:
               service: homeassistant.update_entity
               data:
                 entity_id: sensor.opcom_fetch_health
-
-      # -----------------------------------------------------------------------
-      # OPCOM fetch: last 24h history of activity / probe / health states
-      # -----------------------------------------------------------------------
       - type: history-graph
-        title: "OPCOM Fetch Activity (last 24h)"
+        title: OPCOM Fetch Activity (last 24h)
         hours_to_show: 24
         refresh_interval: 30
         entities:
@@ -896,97 +894,141 @@ views:
             name: Probe result
           - entity: sensor.opcom_fetch_health
             name: Health
-
-      # -----------------------------------------------------------------------
-      # OPCOM fetch log: rolling tail of today's fetch pipeline trace file.
-      # Success lines are compact (one line). Errors expand to a verbose
-      # multi-line block with DNS check, TCP check, HTTP code, timing, and
-      # the last-successful-fetch timestamp -- useful when diagnosing "why
-      # can't HA reach OPCOM right now?" while the browser works fine.
-      #
-      # State = "N lines" (number of lines in today's fetch log)
-      # Attribute `content` = last 40 lines of the file
-      # Full history on disk: /config/packages/opcom/scripts/opcom_log_cache/
-      #                       opcom_fetch_YYYY-MM-DD.log (30-day retention)
-      # -----------------------------------------------------------------------
       - type: markdown
-        title: "OPCOM Fetch Log (today, last 40 lines)"
-        content: |
-          <pre style="font-size:0.85em;line-height:1.35em;white-space:pre-wrap;background:#1e1e1e;color:#d4d4d4;padding:10px;border-radius:4px;max-height:400px;overflow:auto;">
-          {{ state_attr('sensor.opcom_fetch_log', 'content') | default('(fetch log not yet available)') | replace('\\n', '\n') }}
-          </pre>
-          <div style="font-size:0.75em;color:#888;margin-top:4px;">
-          Total lines today: {{ states('sensor.opcom_fetch_log') }}
-          &nbsp;|&nbsp; Full history: /config/packages/opcom/scripts/opcom_log_cache/
-          </div>
+        title: OPCOM Fetch Log (today, last 40 lines)
+        content: >
+          <pre
+          style="font-size:0.85em;line-height:1.35em;white-space:pre-wrap;background:#1e1e1e;color:#d4d4d4;padding:10px;border-radius:4px;max-height:400px;overflow:auto;">
 
-      # -----------------------------------------------------------------------
-      # Slots: single-slot queue model (2026-11) means only Solis slot 1 is
-      # ever written. Slots 2-6 are forced empty by opcom_apply_discharge/charge
-      # scripts. So we show just one row per direction:
-      #   Discharge -> switch.grid_time_of_use_discharge_period_1_2
-      #   Charge    -> switch.grid_time_of_use_charging_period_1_2
-      # -----------------------------------------------------------------------
-      - type: entities
-        title: Slots
-        show_header_toggle: false
-        state_color: true
-        card_mod:
-          style:
-            hui-generic-entity-row $: |
-              .info, .info.pointer {
-                flex: 0 0 80px !important;
-                min-width: 80px !important;
-                max-width: 80px !important;
-                margin-left: -6px !important;
-              }
-            multiple-entity-row$: |
-              .entities-row {
-                justify-content: flex-end !important;
-                gap: 14px !important;
-              }
-              .entity {
-                min-width: 64px !important;
-                width: 64px !important;
-                text-align: center !important;
-              }
-        entities:
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_discharge_period_1_2
-            name: Discharge
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-up
+          {{ state_attr('sensor.opcom_fetch_log', 'content') | default('(fetch
+          log not yet available)') | replace('\\n', '\n') }}
+
+          </pre>
+
+          <div style="font-size:0.75em;color:#888;margin-top:4px;">
+
+          Total lines today: {{ states('sensor.opcom_fetch_log') }}
+
+          &nbsp;|&nbsp; Full history:
+          /config/packages/opcom/scripts/opcom_log_cache/
+
+          </div>
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Inverter Setup
+            show_header_toggle: false
+            state_color: true
             entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1
-                name: SoC
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
-                name: Start
-              - entity: >-
-                  time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-                name: End
-          - type: custom:multiple-entity-row
-            entity: switch.grid_time_of_use_charging_period_1_2
-            name: Charge
-            show_state: false
-            toggle: true
-            icon: mdi:battery-arrow-down
+              - entity: input_select.opcom_inverter_type
+                name: Inverter Type
+                icon: mdi:solar-power-variant
+          - type: conditional
+            conditions:
+              - entity: input_select.opcom_inverter_type
+                state_not: None
+            card:
+              type: entities
+              show_header_toggle: false
+              state_color: true
+              entities:
+                - entity: input_select.opcom_inverter_device
+                  name: Inverter Device
+                  icon: mdi:chip
+                - type: section
+                  label: Time-of-use switches
+                - type: custom:opcom-entity-picker-row
+                  entity: input_text.opcom_discharge_switch_entity
+                  name: Discharge Switch
+                  filter_pattern: ^switch\.grid_time_of_use_discharge
+                - type: custom:opcom-entity-picker-row
+                  entity: input_text.opcom_charge_switch_entity
+                  name: Charge Switch
+                  filter_pattern: ^switch\.grid_time_of_use_charging
+      - type: conditional
+        conditions:
+          - entity: input_select.opcom_inverter_type
+            state_not: None
+        card:
+          type: custom:config-template-card
+          entities:
+            - input_text.opcom_discharge_switch_entity
+            - input_text.opcom_charge_switch_entity
+            - input_select.opcom_inverter_device
+            - input_select.opcom_inverter_type
+          variables:
+            d: states['input_select.opcom_inverter_device'].state || 'none'
+            d_sw: >-
+              states['input_text.opcom_discharge_switch_entity'].state ||
+              'sensor.unavailable'
+            c_sw: >-
+              states['input_text.opcom_charge_switch_entity'].state ||
+              'sensor.unavailable'
+          card:
+            type: entities
+            title: Slots
+            show_header_toggle: false
+            state_color: true
+            card_mod:
+              style:
+                hui-generic-entity-row $: |
+                  .info, .info.pointer {
+                    flex: 0 0 80px !important;
+                    min-width: 80px !important;
+                    max-width: 80px !important;
+                    margin-left: -6px !important;
+                  }
+                multiple-entity-row$: |
+                  .entities-row {
+                    justify-content: flex-end !important;
+                    gap: 14px !important;
+                  }
+                  .entity {
+                    min-width: 64px !important;
+                    width: 64px !important;
+                    text-align: center !important;
+                  }
             entities:
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1
-                name: A
-              - entity: >-
-                  number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1
-                name: SoC
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
-                name: Start
-              - entity: time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-                name: End
+              - type: custom:multiple-entity-row
+                entity: ${d_sw}
+                name: Discharge
+                show_state: false
+                toggle: true
+                icon: mdi:battery-arrow-up
+                entities:
+                  - entity: >-
+                      ${'number.' + d +
+                      '_grid_time_of_use_discharge_battery_current_slot_1'}
+                    name: A
+                  - entity: >-
+                      ${'number.' + d +
+                      '_grid_time_of_use_discharge_cut_off_soc_slot_1'}
+                    name: SoC
+                  - entity: >-
+                      ${'time.' + d +
+                      '_grid_time_of_use_discharge_start_slot_1'}
+                    name: Start
+                  - entity: ${'time.' + d + '_grid_time_of_use_discharge_end_slot_1'}
+                    name: End
+              - type: custom:multiple-entity-row
+                entity: ${c_sw}
+                name: Charge
+                show_state: false
+                toggle: true
+                icon: mdi:battery-arrow-down
+                entities:
+                  - entity: >-
+                      ${'number.' + d +
+                      '_grid_time_of_use_charge_battery_current_slot_1'}
+                    name: A
+                  - entity: >-
+                      ${'number.' + d +
+                      '_grid_time_of_use_charge_cut_off_soc_slot_1'}
+                    name: SoC
+                  - entity: ${'time.' + d + '_grid_time_of_use_charge_start_slot_1'}
+                    name: Start
+                  - entity: ${'time.' + d + '_grid_time_of_use_charge_end_slot_1'}
+                    name: End
       - type: logbook
         title: Action Log (live, most recent first)
         hours_to_show: 24
@@ -1005,8 +1047,6 @@ views:
           - sensor.opcom_is_charging
           - input_boolean.opcom_auto_discharge
           - input_boolean.opcom_auto_charge
-          # Only slot 1 is used (single-slot queue model). Slots 2-6 are
-          # always empty, so no point tracking them in the logbook.
           - switch.grid_time_of_use_discharge_period_1_2
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1

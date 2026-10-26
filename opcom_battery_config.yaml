@@ -148,3 +148,147 @@ input_datetime:
     has_date: false
     has_time: true
     icon: mdi:calendar-clock
+
+# =============================================================================
+# Inverter abstraction (2026-11)
+# =============================================================================
+# Four helpers power the generic inverter support:
+#
+#   1. input_select.opcom_inverter_type       -- brand (None / Solis / Deye)
+#   2. input_select.opcom_inverter_device     -- device prefix (auto-populated
+#                                                by automation.opcom_scan_inverter_devices
+#                                                based on brand selection).
+#                                                Example value: "solis_s6_eh3p_master"
+#   3. input_text.opcom_discharge_switch_entity  -- user-picked discharge TOU switch
+#   4. input_text.opcom_charge_switch_entity     -- user-picked charge TOU switch
+#
+# All other inverter entities (time/number/sensor for start, end, current,
+# cut-off SoC, battery_soc, battery_voltage, grid_power_net, serial_number)
+# are COMPOSED on the fly from input_select.opcom_inverter_device + known
+# suffixes at the places they're used (apply scripts, safety automations,
+# tracking, telemetry, dashboard). No per-field helpers are stored.
+#
+# IMPORTANT: NO `initial:` on any of these helpers. HA's `initial` overwrites
+# the stored value on every restart; by omitting it we let user selections
+# persist across restarts.
+# =============================================================================
+
+input_select:
+  opcom_inverter_type:
+    name: "OPCOM Inverter Type"
+    icon: mdi:solar-power-variant
+    options:
+      - "None"
+      - "Solis"
+      - "Deye"
+
+  # Options are rewritten by automation.opcom_scan_inverter_devices whenever
+  # inverter_type changes. On first boot the only option is "none" (placeholder
+  # -- HA requires at least one option).
+  opcom_inverter_device:
+    name: "OPCOM Inverter Device"
+    icon: mdi:chip
+    options:
+      - "none"
+
+input_text:
+  # Discharge / charge TOU switches. Picked by the user via the custom
+  # entity picker on the dashboard. The picker is filtered to show only
+  # entities whose id starts with "switch.grid_time_of_use_" (future-proof
+  # for integrations that may add a prefix between "switch" and "grid_time").
+  opcom_discharge_switch_entity:
+    name: "OPCOM Discharge Switch Entity"
+    icon: mdi:electric-switch
+    max: 255
+
+  opcom_charge_switch_entity:
+    name: "OPCOM Charge Switch Entity"
+    icon: mdi:electric-switch
+    max: 255
+
+# =============================================================================
+# Scan automation: populate input_select.opcom_inverter_device options
+# =============================================================================
+# Fires whenever input_select.opcom_inverter_type changes.
+#
+# For Solis: scans all entities matching "sensor.<prefix>_battery_soc" where
+#            <prefix> starts with "solis" and extracts the unique prefixes.
+#            Writes them as the options of input_select.opcom_inverter_device.
+#            Example result for a dual-inverter install:
+#              options: [solis_s6_eh3p_master, solis_s6_eh3p_slave]
+#
+# For Deye : same scan on "deye_*" and "sunsynk_*" patterns.
+#
+# For None : options reset to ["none"] (HA requires at least one option).
+#
+# After the options are updated, HA automatically preserves the current
+# selection if it is still present in the new list; otherwise it falls back
+# to the first option.
+# =============================================================================
+automation:
+  - id: opcom_scan_inverter_devices
+    alias: "OPCOM - Scan inverter devices"
+    description: >-
+      Rebuilds the options of input_select.opcom_inverter_device based on the
+      currently-selected inverter brand. Scans HA entities for battery_soc
+      sensors matching the brand's naming pattern.
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_select.opcom_inverter_type
+      # Also re-scan 30s after HA start so solis_modbus has time to publish
+      # its sensors before we scan (otherwise scan finds nothing on cold boot).
+      - platform: homeassistant
+        event: start
+        id: startup
+    action:
+      # If triggered by HA start, wait for integrations to populate.
+      - if:
+          - condition: trigger
+            id: startup
+        then:
+          - delay: "00:00:30"
+      - variables:
+          brand: "{{ states('input_select.opcom_inverter_type') }}"
+          # Prefix list per brand (lowercase, matched as string "startswith"
+          # against the entity's object_id prefix).  Using "startswith" is
+          # simpler and more reliable in HA's sandboxed Jinja than regex
+          # match tests (which depend on the Jinja version shipped with HA).
+          brand_prefixes: >-
+            {% if brand == 'Solis' %}
+              {{ ['solis'] }}
+            {% elif brand == 'Deye' %}
+              {{ ['deye', 'sunsynk'] }}
+            {% else %}
+              {{ [] }}
+            {% endif %}
+          # Collect every sensor entity whose object_id ends with
+          # "_battery_soc" and whose prefix starts with one of the brand
+          # prefixes. The prefix is the object_id with the "_battery_soc"
+          # suffix removed.
+          #
+          # Example: object_id "solis_s6_eh3p_master_battery_soc"
+          #          -> prefix  "solis_s6_eh3p_master"
+          #          -> matches brand "Solis" (starts with "solis")  OK
+          devices: >-
+            {% set suffix = '_battery_soc' %}
+            {% set out = namespace(list=[]) %}
+            {% for s in states.sensor %}
+              {% set oid = s.object_id %}
+              {% if oid.endswith(suffix) %}
+                {% set prefix = oid[:(oid | length) - (suffix | length)] %}
+                {% for bp in brand_prefixes %}
+                  {% if prefix.startswith(bp) %}
+                    {% set out.list = out.list + [prefix] %}
+                  {% endif %}
+                {% endfor %}
+              {% endif %}
+            {% endfor %}
+            {{ out.list | unique | list | sort }}
+          final_options: >-
+            {{ devices if (devices | length > 0) else ['none'] }}
+      - service: input_select.set_options
+        target:
+          entity_id: input_select.opcom_inverter_device
+        data:
+          options: "{{ final_options }}"
