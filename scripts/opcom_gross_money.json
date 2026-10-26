@@ -1,0 +1,19 @@
+{
+  "day": "2026-10-23",
+  "export_kwh": 0.096,
+  "import_kwh": 4.541,
+  "revenue": 0.12,
+  "cost": 6.16,
+  "net": -6.03,
+  "slots_missing": 46,
+  "month": "2026-10",
+  "month_days_counted": 23,
+  "month_export_kwh": 475.795,
+  "month_import_kwh": 101.261,
+  "month_revenue": 724.27,
+  "month_cost": 147.19,
+  "month_net": 577.08,
+  "currency": "RON",
+  "generated_at": "2026-10-23T12:20:00+03:00",
+  "cache_version": 3
+}

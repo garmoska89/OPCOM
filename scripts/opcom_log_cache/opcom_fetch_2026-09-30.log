@@ -1,0 +1,32 @@
+19:52:16 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.35s)
+19:53:14 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.21s)
+19:54:03 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.22s)
+19:54:05 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.20s)
+20:23:43 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.39s)
+20:34:54 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.22s)
+21:04:54 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.28s)
+21:34:57 ERROR NETWORK_DOWN
+  trigger:      probe
+  dns_check:    OK (resolved to 194.50.11.20, 0.00s)
+  tcp_check:    FAILED ([Errno 101] Network unreachable, 0.00s)
+  http_code:    -
+  bytes:        0
+  duration:     2.07s
+  parse_date:   -
+  parse_count:  0
+  last_success: 2026-09-30 21:04:54 (30m ago)
+  raw_snippet:
+22:04:54 ERROR NETWORK_DOWN
+  trigger:      probe
+  dns_check:    OK (resolved to 194.50.11.20, 0.00s)
+  tcp_check:    FAILED ([Errno 101] Network unreachable, 0.00s)
+  http_code:    -
+  bytes:        0
+  duration:     0.02s
+  parse_date:   -
+  parse_count:  0
+  last_success: 2026-09-30 21:04:54 (1h0m ago)
+  raw_snippet:
+22:34:54 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.28s)
+23:04:54 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.30s)
+23:34:54 OK SAME_DATA 2026-10-01 (9976b, 96 prices, 0.32s)

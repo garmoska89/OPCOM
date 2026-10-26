@@ -1,0 +1,10 @@
+{
+  "day": "2026-10-19",
+  "export_kwh": 0.1635,
+  "import_kwh": 12.4669,
+  "revenue": 0.1986,
+  "cost": 19.9147,
+  "net": -19.7161,
+  "slots_missing": 0,
+  "version": 3
+}

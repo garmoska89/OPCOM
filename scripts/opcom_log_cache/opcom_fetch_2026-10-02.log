@@ -1,0 +1,84 @@
+00:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.23s)
+00:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.27s)
+01:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.26s)
+01:40:37 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.24s)
+02:10:37 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.23s)
+02:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+03:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+03:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+04:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.26s)
+04:40:37 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.24s)
+05:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.29s)
+05:40:37 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.24s)
+06:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+06:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.28s)
+07:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.27s)
+07:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+08:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.34s)
+08:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.27s)
+09:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.29s)
+09:41:07 ERROR NETWORK_DOWN
+  trigger:      probe
+  dns_check:    FAILED ([Errno -3] Try again, 10.00s)
+  tcp_check:    FAILED ([Errno -3] Try again, 10.00s)
+  http_code:    -
+  bytes:        0
+  duration:     10.01s
+  parse_date:   -
+  parse_count:  0
+  last_success: 2026-10-02 09:10:38 (30m ago)
+  raw_snippet:
+10:11:07 ERROR NETWORK_DOWN
+  trigger:      probe
+  dns_check:    FAILED ([Errno -3] Try again, 10.01s)
+  tcp_check:    FAILED ([Errno -3] Try again, 10.01s)
+  http_code:    -
+  bytes:        0
+  duration:     10.01s
+  parse_date:   -
+  parse_count:  0
+  last_success: 2026-10-02 09:10:38 (1h0m ago)
+  raw_snippet:
+10:40:47 ERROR NETWORK_DOWN
+  trigger:      probe
+  dns_check:    OK (resolved to 194.50.11.20, 0.00s)
+  tcp_check:    FAILED (timed out, 5.01s)
+  http_code:    -
+  bytes:        0
+  duration:     5.01s
+  parse_date:   -
+  parse_count:  0
+  last_success: 2026-10-02 09:10:38 (1h30m ago)
+  raw_snippet:
+10:52:20 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.22s)
+10:52:23 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.22s)
+11:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.29s)
+11:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.34s)
+12:05:00 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.22s)
+12:05:03 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.28s)
+12:10:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.24s)
+12:40:38 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.32s)
+12:52:39 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.22s)
+12:53:41 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.21s)
+13:23:41 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.25s)
+13:53:41 OK SAME_DATA 2026-10-02 (9968b, 96 prices, 0.31s)
+14:23:41 OK NEW_DAY 2026-10-03 (9968b, 96 prices, 0.25s)
+14:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.25s)
+15:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.26s)
+15:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.24s)
+16:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.26s)
+16:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.24s)
+17:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.24s)
+17:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.29s)
+18:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.26s)
+18:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.25s)
+19:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.30s)
+19:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.27s)
+20:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.25s)
+20:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.29s)
+21:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.24s)
+21:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.31s)
+22:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.26s)
+22:53:42 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.31s)
+23:23:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.24s)
+23:53:41 OK SAME_DATA 2026-10-03 (9968b, 96 prices, 0.26s)
