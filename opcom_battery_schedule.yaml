@@ -207,12 +207,177 @@ template:
 script:
   # ---- Full recalculation + queue advance -------------------------------------
   # Runs the optimizer, then applies the next-upcoming window from the queue
-  # to the user-selected inverter's slot 1 entities. The apply scripts below
-  # internally gate on inverter_type + entity validity -- opcom_recalculate
-  # itself always runs the calc so the schedule sensor stays current.
+  # to the user-selected inverter's slot 1 entities.
+  #
+  # PRECONDITION (added 2026-11): script exits silently if the inverter is not
+  # ready (no brand selected / no device selected / registry sensor unresolved).
+  # The apply scripts below also internally gate on inverter_type + entity
+  # validity, but checking here saves the entire shell_command + optimizer run
+  # (~8 seconds) when nothing is configured.
   opcom_recalculate:
     alias: "OPCOM - Recalculate Schedule"
     sequence:
+      # ---------- Inverter-ready precondition state machine ----------
+      # Three flags drive this logic:
+      #   - inverter_ready  = (brand in Solis/Deye) AND (device set to valid
+      #                       prefix) AND (registry sensor resolves to a known
+      #                       state in HA)
+      #   - missing_once    = input_boolean.opcom_inverter_missing_once
+      #                       (set by first miss, cleared when inverter present)
+      #   - ha_por          = input_boolean.opcom_ha_por
+      #                       (set by opcom_ha_por_set on HA start, cleared
+      #                       after first successful recalc OR after restore
+      #                       attempt in Case C1)
+      #
+      # Cases:
+      #   A) inverter_ready = TRUE
+      #        -> normal path: clear missing_once + ha_por if set, continue
+      #           with recalc.
+      #
+      #   B) inverter missing + missing_once = OFF (first miss)
+      #        -> set missing_once = ON, stop silently.
+      #
+      #   C) inverter missing + missing_once = ON (second consecutive miss)
+      #      C1) ha_por = ON (we're in post-boot grace)
+      #            -> try to restore from input_text.opcom_inverter_device_last
+      #               if the saved device is in current options.
+      #            -> clear ha_por (we've used our restore attempt).
+      #            -> stop. Next recalc tick will re-evaluate; if restore
+      #               worked -> Case A. If not -> Case C2 (because missing_once
+      #               stayed on and ha_por is now off).
+      #      C2) ha_por = OFF (restore attempt already made, or runtime missing)
+      #            -> set input_select.opcom_inverter_type to 'None'
+      #            -> turn off auto_discharge + auto_charge
+      #            -> notify user, stop.
+      - variables:
+          brand: "{{ states('input_select.opcom_inverter_type') }}"
+          dev: "{{ states('input_select.opcom_inverter_device') }}"
+          sw_e: "{{ states('sensor.opcom_entity_discharge_switch') }}"
+          inverter_ready: >-
+            {{ brand in ['Solis','Deye']
+               and dev not in ['none','unknown','unavailable','']
+               and states(sw_e) not in ['unknown','unavailable'] }}
+          was_missing: "{{ is_state('input_boolean.opcom_inverter_missing_once', 'on') }}"
+          ha_por_on:   "{{ is_state('input_boolean.opcom_ha_por', 'on') }}"
+          last_device: "{{ states('input_text.opcom_inverter_device_last') }}"
+          current_options: "{{ state_attr('input_select.opcom_inverter_device', 'options') or [] }}"
+      - choose:
+          # --- Case A: inverter present -> normal path ---
+          # Special case within A: if HA_POR is on AND the current device
+          # differs from the saved last_device, perform the restore BEFORE
+          # continuing with recalc. Handles the common startup case where
+          # the scan has already auto-picked 'master' but the user had
+          # previously selected 'slave' -- without this, we'd commit to
+          # the wrong device.
+          - conditions:
+              - condition: template
+                value_template: "{{ inverter_ready }}"
+            sequence:
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ ha_por_on
+                         and last_device not in ['none','unknown','unavailable','']
+                         and last_device in current_options
+                         and dev != last_device }}
+                then:
+                  - service: input_select.select_option
+                    target:
+                      entity_id: input_select.opcom_inverter_device
+                    data:
+                      option: "{{ last_device }}"
+                  # Wait briefly for the registry sensors to re-resolve to
+                  # the newly-selected device before the apply step runs.
+                  - delay: "00:00:02"
+              - if:
+                  - condition: template
+                    value_template: "{{ was_missing }}"
+                then:
+                  - service: input_boolean.turn_off
+                    target:
+                      entity_id: input_boolean.opcom_inverter_missing_once
+              - if:
+                  - condition: template
+                    value_template: "{{ ha_por_on }}"
+                then:
+                  - service: input_boolean.turn_off
+                    target:
+                      entity_id: input_boolean.opcom_ha_por
+          # --- Case B: first miss -> set flag, skip ---
+          - conditions:
+              - condition: template
+                value_template: "{{ not inverter_ready and not was_missing }}"
+            sequence:
+              - service: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.opcom_inverter_missing_once
+              - stop: "Inverter not available (first miss) - setting missing_once flag, skipping silently"
+          # --- Case C1: second miss + HA_POR on -> try restore + clear HA_POR ---
+          - conditions:
+              - condition: template
+                value_template: "{{ not inverter_ready and was_missing and ha_por_on }}"
+            sequence:
+              # Try to restore from the persistent mirror if the last-saved
+              # device is now in the current options list (scan may have
+              # populated it in the meantime).
+              - if:
+                  - condition: template
+                    value_template: >-
+                      {{ last_device not in ['none','unknown','unavailable','']
+                         and last_device in current_options }}
+                then:
+                  - service: input_select.select_option
+                    target:
+                      entity_id: input_select.opcom_inverter_device
+                    data:
+                      option: "{{ last_device }}"
+                  # Wait for the registry sensors to re-resolve to the newly-
+                  # selected device AND for the Solis integration to publish
+                  # the switch entity for that device. Without this delay, the
+                  # ha_por_cleared trigger (which fires on the turn_off below)
+                  # fires immediately with stale inverter_ready = false,
+                  # producing the misleading log "restore attempt made but
+                  # inverter still unavailable". A 3-second delay lets the
+                  # state propagate so the log message reflects the actual
+                  # outcome of the restore.
+                  - delay: "00:00:03"
+              # Clear HA_POR: we've used our one restore attempt. If restore
+              # worked, next tick (or the ha_por_cleared log trigger) sees
+              # inverter_ready = true -> "recovery OK". If not, it sees
+              # false -> "still unavailable".
+              - service: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.opcom_ha_por
+              - stop: "Inverter not available (second miss, HA_POR grace) - tried restore, cleared HA_POR, skipping"
+          # --- Case C2: second miss + HA_POR off -> give up, deactivate ---
+          - conditions:
+              - condition: template
+                value_template: "{{ not inverter_ready and was_missing and not ha_por_on }}"
+            sequence:
+              - service: input_select.select_option
+                target:
+                  entity_id: input_select.opcom_inverter_type
+                data:
+                  option: "None"
+              - service: input_boolean.turn_off
+                target:
+                  entity_id:
+                    - input_boolean.opcom_auto_discharge
+                    - input_boolean.opcom_auto_charge
+              - service: notify.persistent_notification
+                data:
+                  title: "OPCOM - Inverter No Longer Exists"
+                  message: >-
+                    Inverter has been unavailable for two consecutive recalc
+                    cycles and the restore attempt (if any) did not bring it
+                    back.
+                    - Inverter Type has been reset to 'None'
+                    - Auto Discharge and Auto Charge have been turned off
+                    - Last known device: {{ last_device }}
+                    Reconfigure Inverter Type and Device when the inverter
+                    is available again.
+              - stop: "Inverter not available (give up) - type set to None, autos deactivated, notified"
+      # ---------- End precondition ----------
       - service: shell_command.opcom_write_schedule_input
       - delay: "00:00:02"
       - service: shell_command.opcom_calc_schedule
@@ -626,6 +791,26 @@ automation:
                     Discharge: {{ d.message if d and d.status == 'ok' else d.status if d else 'N/A' }}
                     | Charge: {{ c.message if c and c.status == 'ok' else c.status if c else 'N/A' }}
 
+  # ---- Power-On-Reset flag setter --------------------------------------------
+  # Set input_boolean.opcom_ha_por = ON on every HA startup. The flag enables
+  # "post-boot grace" behavior in script.opcom_recalculate and causes
+  # automation.opcom_on_inverter_switch_cleanup to skip wipes (since any
+  # device/type state changes during the post-boot window are system-
+  # initiated by scan/restore, not user actions).
+  #
+  # The flag is cleared by script.opcom_recalculate once the first recalc
+  # either succeeds OR exhausts the restore attempt, whichever comes first.
+  - id: opcom_ha_por_set
+    alias: "OPCOM - Set HA Power-On-Reset flag on startup"
+    mode: single
+    trigger:
+      - platform: homeassistant
+        event: start
+    action:
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_ha_por
+
   # ---- Startup recovery -------------------------------------------------------
   # When HA restarts, we need to pick up where we left off cleanly instead of
   # waiting up to 5 min for the next time_pattern tick.
@@ -744,6 +929,292 @@ automation:
         to: "off"
     action:
       - service: script.opcom_wipe_charge_slot1
+
+  # ---- Clean switch between inverters ---------------------------------------
+  # When the user DELIBERATELY changes inverter_type or inverter_device, we
+  # need to leave the OLD inverter in a clean state (slot 1 wiped) before
+  # OPCOM starts targeting the NEW one.
+  #
+  # Two outcomes depending on the NEW config:
+  #
+  #   A) The NEW config has a usable inverter (brand in Solis/Deye AND at
+  #      least one matching device exists in HA):
+  #        -> Wipe OLD slot 1 ONLY. Keep Auto Discharge/Charge as they were.
+  #           Next recalc tick picks up the new inverter automatically.
+  #
+  #   B) The NEW config has NO usable inverter (brand = None, OR brand in
+  #      Solis/Deye but no sensor.<prefix>_battery_soc entity exists):
+  #        -> Wipe OLD slot 1 AND turn off both auto toggles. User must
+  #           reconfigure before anything will run again.
+  #
+  # Ordering: the registry sensors re-resolve reactively when the pickers
+  # change. We get the OLD device from input_text.opcom_inverter_device_last
+  # (persistent mirror that is NOT subject to the race with the scan
+  # automation when the brand picker changes). The OLD brand comes from
+  # trigger.from_state for brand changes, or current state for device changes.
+  #
+  # Guards:
+  #   - Only act if the OLD config was usable (old brand in Solis/Deye AND
+  #     old device not 'none'). Prevents useless wipes on first-ever activation
+  #     (none -> Solis would otherwise try to wipe a 'none' inverter).
+  #   - Mode: queued to serialize if the user clicks fast through multiple options.
+  - id: opcom_on_inverter_switch_cleanup
+    alias: "OPCOM - Clean up OLD inverter on config switch"
+    mode: queued
+    max: 5
+    trigger:
+      - platform: state
+        entity_id:
+          - input_select.opcom_inverter_type
+          - input_select.opcom_inverter_device
+    # Skip cleanup during the HA_POR grace window. In that window, any
+    # device/type state changes are system-initiated by the scan automation
+    # (auto-pick on new options) or the recalc restore step -- NOT user
+    # actions. Cleanup must only act on genuine user changes.
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_ha_por
+        state: "off"
+    action:
+      # ---------- Resolve OLD and NEW configurations ----------
+      - variables:
+          # OLD brand: use trigger.from_state if the brand picker changed;
+          # otherwise it's the current (unchanged) brand picker value.
+          old_type: >-
+            {{ trigger.from_state.state if trigger.entity_id == 'input_select.opcom_inverter_type'
+               else states('input_select.opcom_inverter_type') }}
+          # OLD device: for device-change events use trigger.from_state;
+          # for brand-change events we can't rely on the current device state
+          # (scan may have raced and reset it to 'none'). Use the persistent
+          # mirror input_text.opcom_inverter_device_last which holds the last
+          # user-selected valid device.
+          old_dev: >-
+            {{ trigger.from_state.state if trigger.entity_id == 'input_select.opcom_inverter_device'
+               else states('input_text.opcom_inverter_device_last') }}
+          # NEW brand + device are always the current picker values.
+          new_type: "{{ states('input_select.opcom_inverter_type') }}"
+          new_dev:  "{{ states('input_select.opcom_inverter_device') }}"
+          # Is the OLD config something worth wiping?
+          old_usable: >-
+            {{ old_type in ['Solis','Deye']
+               and old_dev not in ['none','unknown','unavailable',''] }}
+          # Does the NEW brand have at least one matching device in HA?
+          # Scan HA states for sensor.<prefix>_battery_soc, matching the brand's
+          # prefix list (same logic as opcom_scan_inverter_devices in
+          # opcom_battery_config.yaml).
+          new_brand_prefixes: >-
+            {% if new_type == 'Solis' %}
+              {{ ['solis'] }}
+            {% elif new_type == 'Deye' %}
+              {{ ['deye', 'sunsynk'] }}
+            {% else %}
+              {{ [] }}
+            {% endif %}
+          new_brand_has_device: >-
+            {% set suffix = '_battery_soc' %}
+            {% set found = namespace(any=false) %}
+            {% for s in states.sensor %}
+              {% if s.object_id.endswith(suffix) %}
+                {% set prefix = s.object_id[:(s.object_id|length) - (suffix|length)] %}
+                {% for bp in new_brand_prefixes %}
+                  {% if prefix.startswith(bp) %}
+                    {% set found.any = true %}
+                  {% endif %}
+                {% endfor %}
+              {% endif %}
+            {% endfor %}
+            {{ found.any }}
+          # The NEW config is usable only if there's a brand AND at least one
+          # device matching that brand.
+          new_usable: "{{ new_type in ['Solis','Deye'] and new_brand_has_device }}"
+          # Compose OLD inverter slot-1 entity ids. Mirror the suffix rules
+          # of opcom_inverter_entities.yaml. Both Solis + Deye use the same
+          # suffixes today (Deye is placeholder-cloned from Solis).
+          old_d_sw: "switch.{{ old_dev }}_grid_time_of_use_discharge_period_1"
+          old_d_st: "time.{{ old_dev }}_grid_time_of_use_discharge_start_slot_1"
+          old_d_en: "time.{{ old_dev }}_grid_time_of_use_discharge_end_slot_1"
+          old_c_sw: "switch.{{ old_dev }}_grid_time_of_use_charging_period_1"
+          old_c_st: "time.{{ old_dev }}_grid_time_of_use_charge_start_slot_1"
+          old_c_en: "time.{{ old_dev }}_grid_time_of_use_charge_end_slot_1"
+      # ---------- If the OLD config wasn't usable, nothing to do ----------
+      - if:
+          - condition: template
+            value_template: "{{ not old_usable }}"
+        then:
+          - stop: "No usable OLD inverter config to clean up"
+      # ---------- Always wipe OLD inverter slot 1 (both sides) ----------
+      # Wipe OLD discharge slot 1 -- only if the entity actually exists.
+      - if:
+          - condition: template
+            value_template: "{{ states(old_d_sw) not in ['unknown','unavailable'] }}"
+        then:
+          - service: switch.turn_off
+            target:
+              entity_id: "{{ old_d_sw }}"
+          - delay: "00:00:01"
+          - service: time.set_value
+            target:
+              entity_id: "{{ old_d_st }}"
+            data:
+              time: "00:00:00"
+          - delay: "00:00:01"
+          - service: time.set_value
+            target:
+              entity_id: "{{ old_d_en }}"
+            data:
+              time: "00:00:00"
+      # Wipe OLD charge slot 1 -- only if the entity actually exists.
+      - if:
+          - condition: template
+            value_template: "{{ states(old_c_sw) not in ['unknown','unavailable'] }}"
+        then:
+          - service: switch.turn_off
+            target:
+              entity_id: "{{ old_c_sw }}"
+          - delay: "00:00:01"
+          - service: time.set_value
+            target:
+              entity_id: "{{ old_c_st }}"
+            data:
+              time: "00:00:00"
+          - delay: "00:00:01"
+          - service: time.set_value
+            target:
+              entity_id: "{{ old_c_en }}"
+            data:
+              time: "00:00:00"
+      # ---------- Conditionally deactivate auto toggles ----------
+      # Only turn off Auto Discharge/Charge if the NEW config has no usable
+      # inverter (nothing to run on). If the user picked another valid
+      # inverter, keep the auto toggles as they were -- next recalc tick
+      # picks up the new inverter automatically.
+      - if:
+          - condition: template
+            value_template: "{{ not new_usable }}"
+        then:
+          - service: input_boolean.turn_off
+            target:
+              entity_id:
+                - input_boolean.opcom_auto_discharge
+                - input_boolean.opcom_auto_charge
+      # ---------- Notify user (one message, two variants) ----------
+      - if:
+          - condition: state
+            entity_id: input_boolean.opcom_notifications
+            state: "on"
+        then:
+          - service: notify.persistent_notification
+            data:
+              title: "OPCOM - Inverter Switched"
+              message: >-
+                {% if new_usable %}
+                Previous inverter ({{ old_type }} / {{ old_dev }}) slot 1 wiped.
+                Now managing new inverter ({{ new_type }} / {{ new_dev }}).
+                Auto Discharge/Charge kept as they were.
+                {% else %}
+                Previous inverter ({{ old_type }} / {{ old_dev }}) slot 1 wiped.
+                No usable new inverter (brand = {{ new_type }},
+                devices available = {{ new_brand_has_device }}).
+                Auto Discharge and Auto Charge have been turned off.
+                Reconfigure and re-enable when ready.
+                {% endif %}
+
+  # ---- Block Auto Discharge activation when no inverter configured ----------
+  # If the user tries to turn on Auto Discharge while the inverter is not
+  # ready (no brand / no device / registry sensor unresolved), immediately
+  # revert the toggle to OFF and show a persistent notification explaining
+  # why. Prevents the user from thinking OPCOM is running when it isn't.
+  - id: opcom_block_auto_discharge_if_not_ready
+    alias: "OPCOM - Block Auto Discharge if Inverter Not Ready"
+    trigger:
+      - platform: state
+        entity_id: input_boolean.opcom_auto_discharge
+        to: "on"
+    condition:
+      - condition: template
+        value_template: >-
+          {% set brand = states('input_select.opcom_inverter_type') %}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set sw_e = states('sensor.opcom_entity_discharge_switch') %}
+          {{ not (brand in ['Solis','Deye']
+                  and dev not in ['none','unknown','unavailable','']
+                  and states(sw_e) not in ['unknown','unavailable']) }}
+    action:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_auto_discharge
+      - service: notify.persistent_notification
+        data:
+          title: "OPCOM - Cannot Enable Auto Discharge"
+          message: >-
+            Inverter is not configured. Please set:
+            - Inverter Type (currently: {{ states('input_select.opcom_inverter_type') }})
+            - Inverter Device (currently: {{ states('input_select.opcom_inverter_device') }})
+            in the OPCOM Inverter Setup card, then try again.
+
+  # ---- Block Auto Charge activation when no inverter configured -------------
+  # Mirror of opcom_block_auto_discharge_if_not_ready for the charge side.
+  - id: opcom_block_auto_charge_if_not_ready
+    alias: "OPCOM - Block Auto Charge if Inverter Not Ready"
+    trigger:
+      - platform: state
+        entity_id: input_boolean.opcom_auto_charge
+        to: "on"
+    condition:
+      - condition: template
+        value_template: >-
+          {% set brand = states('input_select.opcom_inverter_type') %}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set sw_e = states('sensor.opcom_entity_charge_switch') %}
+          {{ not (brand in ['Solis','Deye']
+                  and dev not in ['none','unknown','unavailable','']
+                  and states(sw_e) not in ['unknown','unavailable']) }}
+    action:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_auto_charge
+      - service: notify.persistent_notification
+        data:
+          title: "OPCOM - Cannot Enable Auto Charge"
+          message: >-
+            Inverter is not configured. Please set:
+            - Inverter Type (currently: {{ states('input_select.opcom_inverter_type') }})
+            - Inverter Device (currently: {{ states('input_select.opcom_inverter_device') }})
+            in the OPCOM Inverter Setup card, then try again.
+
+  # ---- Reset the inverter-missing-once flag on fresh user activation --------
+  # When the user re-enables Auto Discharge or Auto Charge (toggle off -> on),
+  # treat it as a "try again" / "fresh start" and clear the missing_once flag.
+  # This ensures the 2-tick grace period in script.opcom_recalculate restarts
+  # cleanly after the user has (presumably) just fixed the underlying issue.
+  #
+  # Without this reset, the flag could linger stale between recalc ticks: a
+  # new transient issue right after re-activation would jump straight to the
+  # "deactivate autos + notify" case (tick 2) instead of giving the 1-tick
+  # grace it deserves.
+  #
+  # Guard: only reset when the toggle is actually transitioning to on. The
+  # block automations above may immediately flip it back to off, but by then
+  # the reset has already happened -- which is fine (false alarm from the
+  # previous incident is cleared).
+  - id: opcom_reset_missing_flag_on_auto_toggle
+    alias: "OPCOM - Reset inverter-missing-once flag on auto toggle"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_boolean.opcom_auto_discharge
+        to: "on"
+      - platform: state
+        entity_id: input_boolean.opcom_auto_charge
+        to: "on"
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_inverter_missing_once
+        state: "on"
+    action:
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_inverter_missing_once
 
   # ---- Safety: discharge SoC cutoff ------------------------------------------
   # Fires when SoC drops below min_soc. Wipes ONLY slot 1 (slots 2-6 already empty).

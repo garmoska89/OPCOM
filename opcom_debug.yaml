@@ -213,6 +213,7 @@ command_line:
 # ---------------------------------------------------------------------------
 template:
   - trigger:
+      # ---------- Existing fetch / recalc triggers ----------
       # Any change to the fetch-status sensor = new probe completed
       - platform: state
         entity_id: sensor.opcom_fetch_status
@@ -239,6 +240,64 @@ template:
         entity_id: script.opcom_recalculate
         to: "on"
         id: recalc_started
+
+      # ---------- Inverter lifecycle debug triggers (added 2026-11) ----------
+      # Event 1: Inverter TYPE changed (None/Solis/Deye)
+      - platform: state
+        entity_id: input_select.opcom_inverter_type
+        not_to:
+          - unknown
+          - unavailable
+        id: inverter_type_changed
+      # Event 2: Inverter DEVICE changed (master/slave/etc)
+      - platform: state
+        entity_id: input_select.opcom_inverter_device
+        not_to:
+          - unknown
+          - unavailable
+        id: inverter_device_changed
+      # Event 3: HA_POR flag was set ON (fired by opcom_ha_por_set on HA start)
+      - platform: state
+        entity_id: input_boolean.opcom_ha_por
+        from: "off"
+        to: "on"
+        id: ha_por_set
+      # Event 5: HA_POR flag was cleared (= successful recovery in Case A).
+      # Note: HA_POR off during Case A means inverter_ready was true -- the
+      # restore (if any) worked, or inverter was already present. Case C1
+      # also clears HA_POR but at that moment inverter is NOT ready; we
+      # discriminate using the condition inside the state template below.
+      - platform: state
+        entity_id: input_boolean.opcom_ha_por
+        from: "on"
+        to: "off"
+        id: ha_por_cleared
+      # Event 6: missing_once flag went ON (= first consecutive miss in recalc)
+      - platform: state
+        entity_id: input_boolean.opcom_inverter_missing_once
+        from: "off"
+        to: "on"
+        id: missing_first
+      # Event 6b (bonus): missing_once flag went OFF (= inverter recovered)
+      - platform: state
+        entity_id: input_boolean.opcom_inverter_missing_once
+        from: "on"
+        to: "off"
+        id: missing_cleared
+      # Event 8: Auto Discharge turned on/off
+      - platform: state
+        entity_id: input_boolean.opcom_auto_discharge
+        not_to:
+          - unknown
+          - unavailable
+        id: auto_discharge_toggled
+      # Event 9: Auto Charge turned on/off
+      - platform: state
+        entity_id: input_boolean.opcom_auto_charge
+        not_to:
+          - unknown
+          - unavailable
+        id: auto_charge_toggled
     sensor:
       - name: "OPCOM Last Action"
         unique_id: opcom_last_action
@@ -251,6 +310,53 @@ template:
             Recalculate completed ({{ trigger.to_state.state }})
           {% elif trigger.id == 'fetch_new' %}
             OPCOM raw sensor: new data for {{ trigger.to_state.state }}
+
+          {# ---------- Inverter lifecycle events ---------- #}
+          {% elif trigger.id == 'inverter_type_changed' %}
+            {# Event 1 + special case for Event 7 (give-up resets to None) #}
+            {% if trigger.to_state.state == 'None' and is_state('input_boolean.opcom_inverter_missing_once', 'on') %}
+              Inverter GAVE UP: type reset to None (missing 2 ticks). Was {{ trigger.from_state.state }}.
+            {% else %}
+              Inverter TYPE changed: {{ trigger.from_state.state }} -> {{ trigger.to_state.state }}
+            {% endif %}
+          {% elif trigger.id == 'inverter_device_changed' %}
+            {# Event 2 + special case for Event 4 (Case C1 restore from mirror) #}
+            {% set last_dev = states('input_text.opcom_inverter_device_last') %}
+            {% if is_state('input_boolean.opcom_ha_por', 'on')
+                  and is_state('input_boolean.opcom_inverter_missing_once', 'on')
+                  and trigger.to_state.state == last_dev %}
+              HA_POR recovery: trying to restore last device '{{ last_dev }}'
+            {% else %}
+              Inverter DEVICE changed: {{ trigger.from_state.state }} -> {{ trigger.to_state.state }}
+            {% endif %}
+          {% elif trigger.id == 'ha_por_set' %}
+            {# Event 3 #}
+            HA_POR flag SET (HA just started; post-boot grace active)
+          {% elif trigger.id == 'ha_por_cleared' %}
+            {# Event 5: distinguish Case A success vs Case C1 give-up #}
+            {% set brand = states('input_select.opcom_inverter_type') %}
+            {% set dev = states('input_select.opcom_inverter_device') %}
+            {% set sw = states('sensor.opcom_entity_discharge_switch') %}
+            {% set inv_ready = brand in ['Solis','Deye']
+                               and dev not in ['none','unknown','unavailable','']
+                               and states(sw) not in ['unknown','unavailable'] %}
+            {% if inv_ready %}
+              HA_POR cleared: inverter present ({{ brand }} / {{ dev }}) - recovery OK
+            {% else %}
+              HA_POR cleared: restore attempt made but inverter still unavailable
+            {% endif %}
+          {% elif trigger.id == 'missing_first' %}
+            {# Event 6 #}
+            Inverter MISSING (1st tick) - grace period armed, skipping silently
+          {% elif trigger.id == 'missing_cleared' %}
+            {# Event 6b (bonus) #}
+            Inverter RECOVERED - missing_once flag cleared, normal operation resumed
+          {% elif trigger.id == 'auto_discharge_toggled' %}
+            {# Event 8 #}
+            Auto Discharge turned {{ trigger.to_state.state | upper }}
+          {% elif trigger.id == 'auto_charge_toggled' %}
+            {# Event 9 #}
+            Auto Charge turned {{ trigger.to_state.state | upper }}
           {% else %}
             {{ this.state | default('idle') }}
           {% endif %}
@@ -260,6 +366,14 @@ template:
           fetch_status: "{{ states('sensor.opcom_fetch_status') }}"
           raw_date: "{{ states('sensor.opcom_raw_data') }}"
           schedule_ts: "{{ states('sensor.opcom_schedule') }}"
+          # Inverter-related debug context
+          inverter_type: "{{ states('input_select.opcom_inverter_type') }}"
+          inverter_device: "{{ states('input_select.opcom_inverter_device') }}"
+          last_device_saved: "{{ states('input_text.opcom_inverter_device_last') }}"
+          ha_por: "{{ states('input_boolean.opcom_ha_por') }}"
+          missing_once: "{{ states('input_boolean.opcom_inverter_missing_once') }}"
+          auto_discharge: "{{ states('input_boolean.opcom_auto_discharge') }}"
+          auto_charge: "{{ states('input_boolean.opcom_auto_charge') }}"
 
   # ---------------------------------------------------------------------------
   # Live fetch-activity lifecycle sensor.

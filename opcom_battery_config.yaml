@@ -130,6 +130,29 @@ input_boolean:
     name: "OPCOM Charge Apply Wrote (internal)"
     icon: mdi:pencil-outline
 
+  # Inverter missing-once flag -- used by script.opcom_recalculate to implement
+  # a 2-tick grace period for transient inverter unavailability.
+  # See the "Case B / Case C" documentation in script.opcom_recalculate for
+  # the full state machine (opcom_battery_schedule.yaml).
+  opcom_inverter_missing_once:
+    name: "OPCOM Inverter Missing Once (internal)"
+    icon: mdi:alert-outline
+
+  # Power-On-Reset flag. Set ON by automation.opcom_ha_por_set whenever HA
+  # starts. Used by:
+  #   - script.opcom_recalculate: distinguishes "post-boot grace" (try restore
+  #     from input_text mirror before giving up) vs "runtime failure" (give up
+  #     and set inverter_type to None immediately).
+  #   - automation.opcom_on_inverter_switch_cleanup: skips any wipe actions
+  #     while HA_POR is on, since device/type state changes during the post-
+  #     boot window are system-initiated (scan auto-pick, restore step), not
+  #     user actions.
+  # Cleared by script.opcom_recalculate once a recalc successfully runs OR
+  # after the restore attempt is made (whichever happens first).
+  opcom_ha_por:
+    name: "OPCOM HA Power-On-Reset (internal)"
+    icon: mdi:restart
+
   # Opt-out toggle for anonymous usage telemetry.
   # Default: ON (set via `initial: on` -- forces this value on EVERY HA restart,
   # overriding any manual toggle in the UI). This is intentional: telemetry
@@ -186,11 +209,33 @@ input_select:
   # Options are rewritten by automation.opcom_scan_inverter_devices whenever
   # inverter_type changes. On first boot the only option is "none" (placeholder
   # -- HA requires at least one option).
+  #
+  # Startup restore: HA tries to restore the recorded state when it loads this
+  # helper. If the recorded state (e.g. "solis_s6_eh3p_slave") is NOT in the
+  # current options list ["none"], HA REJECTS the restore and falls back to
+  # the first option ("none"). The scan automation runs 30s later with real
+  # options -- but by then the recorded state is lost.
+  #
+  # Fix: input_text.opcom_inverter_device_last stores the last valid selection
+  # persistently (input_text has no options constraint). The scan automation
+  # reads it after scanning and re-selects it if still present in the new
+  # options list.
   opcom_inverter_device:
     name: "OPCOM Inverter Device"
     icon: mdi:chip
     options:
       - "none"
+
+input_text:
+  # Mirror of input_select.opcom_inverter_device state. Updated by the scan
+  # automation whenever the device picker is actually set to a valid device
+  # (not "none"). On HA restart, the scan automation reads this to re-apply
+  # the previously-selected device after rebuilding the options list.
+  # input_text has no options constraint, so HA restores it reliably.
+  opcom_inverter_device_last:
+    name: "OPCOM Inverter Device (last valid, internal)"
+    icon: mdi:history
+    max: 255
 
 # =============================================================================
 # Scan automation: populate input_select.opcom_inverter_device options
@@ -218,22 +263,80 @@ automation:
       Rebuilds the options of input_select.opcom_inverter_device based on the
       currently-selected inverter brand. Scans HA entities for battery_soc
       sensors matching the brand's naming pattern.
-    mode: single
+      On HA startup, waits up to 5 minutes for the inverter integration
+      (solis_modbus) to publish its sensors. Also re-scans every 5 minutes
+      while the device options list is still empty (['none']) and a brand is
+      selected -- handles very slow Solis boots that exceed the 5-min
+      startup wait.
+    mode: restart
     trigger:
       - platform: state
         entity_id: input_select.opcom_inverter_type
-      # Also re-scan 30s after HA start so solis_modbus has time to publish
-      # its sensors before we scan (otherwise scan finds nothing on cold boot).
+        id: brand_change
       - platform: homeassistant
         event: start
         id: startup
+      # Periodic retry: every 5 min, re-scan if options is still ['none']
+      # and a brand is selected (= we WANT to find devices but haven't yet).
+      - platform: time_pattern
+        minutes: "/5"
+        id: periodic_retry
+    condition:
+      # For the periodic retry only: skip if options already has real devices
+      # (no point rescanning if we already have them) OR brand is None (no
+      # scan needed). For other triggers (startup, brand_change), always run.
+      - condition: template
+        value_template: >-
+          {% if trigger.id == 'periodic_retry' %}
+            {% set brand = states('input_select.opcom_inverter_type') %}
+            {% set opts = state_attr('input_select.opcom_inverter_device', 'options') or [] %}
+            {{ brand in ['Solis','Deye'] and opts == ['none'] }}
+          {% else %}
+            true
+          {% endif %}
     action:
-      # If triggered by HA start, wait for integrations to populate.
+      # ---------- Startup: wait for inverter sensors to appear ----------
+      # When triggered by HA start, the Solis Modbus integration may take
+      # 30s - 2min to connect and publish its sensors. Wait for AT LEAST ONE
+      # matching sensor to appear before scanning. If none appear within 5
+      # minutes, proceed anyway (will produce empty device list; user can
+      # trigger a rescan later by toggling brand).
       - if:
           - condition: trigger
             id: startup
         then:
-          - delay: "00:00:30"
+          - variables:
+              startup_brand: "{{ states('input_select.opcom_inverter_type') }}"
+              startup_prefixes: >-
+                {% if startup_brand == 'Solis' %}
+                  {{ ['solis'] }}
+                {% elif startup_brand == 'Deye' %}
+                  {{ ['deye', 'sunsynk'] }}
+                {% else %}
+                  {{ [] }}
+                {% endif %}
+          # If brand is None, no need to wait -- there are no sensors to find.
+          - if:
+              - condition: template
+                value_template: "{{ startup_prefixes | length > 0 }}"
+            then:
+              - wait_template: >-
+                  {% set suffix = '_battery_soc' %}
+                  {% set found = namespace(any=false) %}
+                  {% for s in states.sensor %}
+                    {% if s.object_id.endswith(suffix) %}
+                      {% set prefix = s.object_id[:(s.object_id|length) - (suffix|length)] %}
+                      {% for bp in startup_prefixes %}
+                        {% if prefix.startswith(bp) %}
+                          {% set found.any = true %}
+                        {% endif %}
+                      {% endfor %}
+                    {% endif %}
+                  {% endfor %}
+                  {{ found.any }}
+                timeout: "00:05:00"
+                continue_on_timeout: true
+      # ---------- Resolve brand prefix list for the actual scan ----------
       - variables:
           brand: "{{ states('input_select.opcom_inverter_type') }}"
           # Prefix list per brand (lowercase, matched as string "startswith"
@@ -278,3 +381,43 @@ automation:
           entity_id: input_select.opcom_inverter_device
         data:
           options: "{{ final_options }}"
+      # NOTE: restore from input_text.opcom_inverter_device_last has been
+      # MOVED to script.opcom_recalculate (Case C1 in the state machine).
+      # Doing it here caused a race with the cleanup automation: scan would
+      # auto-switch device to the first option (e.g. 'master'), then restore
+      # would flip it to 'slave', and cleanup would wrongly wipe 'master'
+      # slot 1 interpreting the master-level transient as a user action.
+      # The recalc now handles restore inside the HA_POR grace window,
+      # where cleanup is explicitly suppressed.
+
+  # ---- Save last valid device to persistent mirror ---------------------------
+  # Whenever the user picks a valid device (anything other than the placeholder
+  # 'none'), copy the value to input_text.opcom_inverter_device_last so it
+  # survives HA restart. The recalc Case C1 reads this on next boot to restore
+  # the previously-selected device.
+  #
+  # Guards:
+  #   1. HA_POR = OFF -- during the post-boot grace window, any device state
+  #      change is system-initiated (scan auto-pick, Case C1 restore), NOT a
+  #      user action. Saving during HA_POR would wrongly overwrite the saved
+  #      slave with the scan's auto-picked master.
+  #   2. Target state is a valid device (not 'none'/'unknown'/'unavailable').
+  - id: opcom_save_last_inverter_device
+    alias: "OPCOM - Save last valid inverter device"
+    mode: single
+    trigger:
+      - platform: state
+        entity_id: input_select.opcom_inverter_device
+    condition:
+      - condition: state
+        entity_id: input_boolean.opcom_ha_por
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ trigger.to_state.state not in ['none','unknown','unavailable',''] }}
+    action:
+      - service: input_text.set_value
+        target:
+          entity_id: input_text.opcom_inverter_device_last
+        data:
+          value: "{{ trigger.to_state.state }}"

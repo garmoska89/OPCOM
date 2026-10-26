@@ -927,7 +927,11 @@ views:
           - type: conditional
             conditions:
               - entity: input_select.opcom_inverter_type
-                state_not: None
+                state_not: "None"
+              - entity: input_select.opcom_inverter_type
+                state_not: "unknown"
+              - entity: input_select.opcom_inverter_type
+                state_not: "unavailable"
             card:
               type: entities
               show_header_toggle: false
@@ -936,117 +940,121 @@ views:
                 - entity: input_select.opcom_inverter_device
                   name: Inverter Device
                   icon: mdi:chip
-      - type: conditional
-        conditions:
-          - entity: input_select.opcom_inverter_type
-            state_not: None
-        card:
-          type: custom:config-template-card
-          # All slot-1 entity ids are read from the global registry
-          # (sensor.opcom_entity_*). The registry file (opcom_inverter_entities.yaml)
-          # is the single source of truth for brand/device-specific naming;
-          # this card just pulls the resolved strings.
-          #
-          # The `entities:` list below drives when the card RE-RENDERS. It
-          # must include BOTH the registry sensors (so the card re-renders
-          # when brand/device changes) AND the resolved inverter entities
-          # (so the card re-renders when the inverter writes new slot-1
-          # values). Without the resolved ones, the card would show stale
-          # 00:00 values until a full dashboard reload.
-          #
-          # We can't list the resolved inverter entity ids directly (they
-          # depend on brand/device), so we extract them from the registry
-          # sensors' states at config-template-card evaluation time.
-          entities:
-            # Reactivity on registry (brand/device change)
-            - sensor.opcom_entity_discharge_switch
-            - sensor.opcom_entity_discharge_start
-            - sensor.opcom_entity_discharge_end
-            - sensor.opcom_entity_discharge_current
-            - sensor.opcom_entity_discharge_cutoff
-            - sensor.opcom_entity_charge_switch
-            - sensor.opcom_entity_charge_start
-            - sensor.opcom_entity_charge_end
-            - sensor.opcom_entity_charge_current
-            - sensor.opcom_entity_charge_cutoff
-            # Reactivity on inverter writes (slot-1 updates) -- resolved via
-            # JS template so changing brand/device still works.
-            - ${(states['sensor.opcom_entity_discharge_switch']   || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_discharge_start']    || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_discharge_end']      || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_discharge_current']  || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_discharge_cutoff']   || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_charge_switch']      || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_charge_start']       || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_charge_end']         || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_charge_current']     || {}).state || 'none'}
-            - ${(states['sensor.opcom_entity_charge_cutoff']      || {}).state || 'none'}
-          variables:
-            d_sw: (states['sensor.opcom_entity_discharge_switch'] || {}).state || 'unavailable_entity'
-            d_st: (states['sensor.opcom_entity_discharge_start']  || {}).state || 'unavailable_entity'
-            d_en: (states['sensor.opcom_entity_discharge_end']    || {}).state || 'unavailable_entity'
-            d_cu: (states['sensor.opcom_entity_discharge_current']|| {}).state || 'unavailable_entity'
-            d_sc: (states['sensor.opcom_entity_discharge_cutoff'] || {}).state || 'unavailable_entity'
-            c_sw: (states['sensor.opcom_entity_charge_switch']    || {}).state || 'unavailable_entity'
-            c_st: (states['sensor.opcom_entity_charge_start']     || {}).state || 'unavailable_entity'
-            c_en: (states['sensor.opcom_entity_charge_end']       || {}).state || 'unavailable_entity'
-            c_cu: (states['sensor.opcom_entity_charge_current']   || {}).state || 'unavailable_entity'
-            c_sc: (states['sensor.opcom_entity_charge_cutoff']    || {}).state || 'unavailable_entity'
-          card:
-            type: entities
-            title: Slots
-            show_header_toggle: false
-            state_color: true
-            card_mod:
-              style:
-                hui-generic-entity-row $: |
-                  .info, .info.pointer {
-                    flex: 0 0 80px !important;
-                    min-width: 80px !important;
-                    max-width: 80px !important;
-                    margin-left: -6px !important;
-                  }
-                multiple-entity-row$: |
-                  .entities-row {
-                    justify-content: flex-end !important;
-                    gap: 14px !important;
-                  }
-                  .entity {
-                    min-width: 64px !important;
-                    width: 64px !important;
-                    text-align: center !important;
-                  }
-            entities:
-              - type: custom:multiple-entity-row
-                entity: ${d_sw}
-                name: Discharge
-                show_state: false
-                toggle: true
-                icon: mdi:battery-arrow-up
+          # ---- Slot 1 live view (merged from standalone Slots card) --------
+          # Shows the live Discharge and Charge slot-1 values on the same
+          # Inverter Setup panel. Only visible when BOTH type and device are
+          # set to real values. All entity ids resolved via the global
+          # registry (sensor.opcom_entity_*) so brand/device changes retarget
+          # automatically.
+          - type: conditional
+            conditions:
+              - entity: input_select.opcom_inverter_type
+                state_not: "None"
+              - entity: input_select.opcom_inverter_type
+                state_not: "unknown"
+              - entity: input_select.opcom_inverter_type
+                state_not: "unavailable"
+              - entity: input_select.opcom_inverter_device
+                state_not: "none"
+              - entity: input_select.opcom_inverter_device
+                state_not: "unknown"
+              - entity: input_select.opcom_inverter_device
+                state_not: "unavailable"
+            card:
+              type: custom:config-template-card
+              # The `entities:` list below drives when the card RE-RENDERS.
+              # Must include BOTH the registry sensors (brand/device change)
+              # AND the resolved inverter entities (slot-1 updates), the
+              # latter extracted via JS template so changing brand/device
+              # retargets the subscription.
+              entities:
+                # Reactivity on registry (brand/device change)
+                - sensor.opcom_entity_discharge_switch
+                - sensor.opcom_entity_discharge_start
+                - sensor.opcom_entity_discharge_end
+                - sensor.opcom_entity_discharge_current
+                - sensor.opcom_entity_discharge_cutoff
+                - sensor.opcom_entity_charge_switch
+                - sensor.opcom_entity_charge_start
+                - sensor.opcom_entity_charge_end
+                - sensor.opcom_entity_charge_current
+                - sensor.opcom_entity_charge_cutoff
+                # Reactivity on inverter writes (slot-1 updates)
+                - ${(states['sensor.opcom_entity_discharge_switch']   || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_discharge_start']    || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_discharge_end']      || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_discharge_current']  || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_discharge_cutoff']   || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_charge_switch']      || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_charge_start']       || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_charge_end']         || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_charge_current']     || {}).state || 'none'}
+                - ${(states['sensor.opcom_entity_charge_cutoff']      || {}).state || 'none'}
+              variables:
+                d_sw: (states['sensor.opcom_entity_discharge_switch'] || {}).state || 'unavailable_entity'
+                d_st: (states['sensor.opcom_entity_discharge_start']  || {}).state || 'unavailable_entity'
+                d_en: (states['sensor.opcom_entity_discharge_end']    || {}).state || 'unavailable_entity'
+                d_cu: (states['sensor.opcom_entity_discharge_current']|| {}).state || 'unavailable_entity'
+                d_sc: (states['sensor.opcom_entity_discharge_cutoff'] || {}).state || 'unavailable_entity'
+                c_sw: (states['sensor.opcom_entity_charge_switch']    || {}).state || 'unavailable_entity'
+                c_st: (states['sensor.opcom_entity_charge_start']     || {}).state || 'unavailable_entity'
+                c_en: (states['sensor.opcom_entity_charge_end']       || {}).state || 'unavailable_entity'
+                c_cu: (states['sensor.opcom_entity_charge_current']   || {}).state || 'unavailable_entity'
+                c_sc: (states['sensor.opcom_entity_charge_cutoff']    || {}).state || 'unavailable_entity'
+              card:
+                type: entities
+                show_header_toggle: false
+                state_color: true
+                card_mod:
+                  style:
+                    hui-generic-entity-row $: |
+                      .info, .info.pointer {
+                        flex: 0 0 80px !important;
+                        min-width: 80px !important;
+                        max-width: 80px !important;
+                        margin-left: -6px !important;
+                      }
+                    multiple-entity-row$: |
+                      .entities-row {
+                        justify-content: flex-end !important;
+                        gap: 14px !important;
+                      }
+                      .entity {
+                        min-width: 64px !important;
+                        width: 64px !important;
+                        text-align: center !important;
+                      }
                 entities:
-                  - entity: ${d_cu}
-                    name: A
-                  - entity: ${d_sc}
-                    name: SoC
-                  - entity: ${d_st}
-                    name: Start
-                  - entity: ${d_en}
-                    name: End
-              - type: custom:multiple-entity-row
-                entity: ${c_sw}
-                name: Charge
-                show_state: false
-                toggle: true
-                icon: mdi:battery-arrow-down
-                entities:
-                  - entity: ${c_cu}
-                    name: A
-                  - entity: ${c_sc}
-                    name: SoC
-                  - entity: ${c_st}
-                    name: Start
-                  - entity: ${c_en}
-                    name: End
+                  - type: custom:multiple-entity-row
+                    entity: ${d_sw}
+                    name: Discharge
+                    show_state: false
+                    toggle: true
+                    icon: mdi:battery-arrow-up
+                    entities:
+                      - entity: ${d_cu}
+                        name: A
+                      - entity: ${d_sc}
+                        name: SoC
+                      - entity: ${d_st}
+                        name: Start
+                      - entity: ${d_en}
+                        name: End
+                  - type: custom:multiple-entity-row
+                    entity: ${c_sw}
+                    name: Charge
+                    show_state: false
+                    toggle: true
+                    icon: mdi:battery-arrow-down
+                    entities:
+                      - entity: ${c_cu}
+                        name: A
+                      - entity: ${c_sc}
+                        name: SoC
+                      - entity: ${c_st}
+                        name: Start
+                      - entity: ${c_en}
+                        name: End
       - type: logbook
         title: Action Log (live, most recent first)
         hours_to_show: 24
