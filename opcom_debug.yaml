@@ -810,18 +810,22 @@ logbook:
       - input_boolean.opcom_auto_charge
       - input_boolean.opcom_notifications
       # Single-slot queue model: only slot 1 is used.
-      # Logbook requires literal entity ids (no templating), so both known
-      # device prefixes (master + slave) are listed. Non-existent entries
-      # are silently ignored by HA.
-      - switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1
-      - switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
-      - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-      - switch.solis_s6_eh3p_slave_grid_time_of_use_discharge_period_1
-      - switch.solis_s6_eh3p_slave_grid_time_of_use_charging_period_1
-      - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_start_slot_1
-      - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_end_slot_1
-      - time.solis_s6_eh3p_slave_grid_time_of_use_charge_start_slot_1
-      - time.solis_s6_eh3p_slave_grid_time_of_use_charge_end_slot_1
+      # BRAND-AGNOSTIC: we don't list the raw inverter entities (switch/time
+      # slot_1) here, because that would hardcode a specific brand (Solis,
+      # Deye) and device prefix (master/slave) into the HA core logbook
+      # config -- which cannot be templated. Instead we rely on OPCOM-internal
+      # generic sensors that reflect the slot-1 state regardless of brand:
+      #
+      #   - sensor.opcom_discharge_slots_summary / _charge_slots_summary
+      #     (state 'on'/'off' from the composed slot-1 switch of the picked
+      #      device; attribute slot_1 shows the composed start -> end [switch])
+      #   - sensor.opcom_last_action
+      #     (every write OPCOM performs is logged here with timestamp)
+      #   - input_boolean.opcom_discharge_apply_wrote / _charge_apply_wrote
+      #     (pulses on for one tick whenever a Modbus write happened)
+      #
+      # These give full write-level visibility while staying generic.
+      - sensor.opcom_discharge_slots_summary
+      - sensor.opcom_charge_slots_summary
+      - input_boolean.opcom_discharge_apply_wrote
+      - input_boolean.opcom_charge_apply_wrote

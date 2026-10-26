@@ -1030,21 +1030,16 @@ views:
           - sensor.opcom_is_charging
           - input_boolean.opcom_auto_discharge
           - input_boolean.opcom_auto_charge
-          # Slot-1 TOU entities. Logbook card requires literal entity ids
-          # (no templating), so both known device prefixes (master + slave)
-          # are listed. Missing entries are silently ignored by HA.
-          - switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1
-          - switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
-          - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
-          - switch.solis_s6_eh3p_slave_grid_time_of_use_discharge_period_1
-          - switch.solis_s6_eh3p_slave_grid_time_of_use_charging_period_1
-          - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_start_slot_1
-          - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_end_slot_1
-          - time.solis_s6_eh3p_slave_grid_time_of_use_charge_start_slot_1
-          - time.solis_s6_eh3p_slave_grid_time_of_use_charge_end_slot_1
+          # BRAND-AGNOSTIC: we deliberately do NOT list raw inverter entities
+          # (switch/time slot_1) here. The Lovelace logbook card requires
+          # literal entity ids (no templating), so hardcoding would lock us
+          # to one brand (Solis) and one device (master/slave). Instead we
+          # use OPCOM-internal generic sensors that reflect slot-1 state
+          # regardless of which inverter brand or device is picked.
+          - sensor.opcom_discharge_slots_summary
+          - sensor.opcom_charge_slots_summary
+          - input_boolean.opcom_discharge_apply_wrote
+          - input_boolean.opcom_charge_apply_wrote
     type: masonry
     title: OPCOM Status/Debug
     path: opcom-status

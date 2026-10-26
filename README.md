@@ -9,13 +9,13 @@ on HA startup and once per day at 23:50. The goal is to understand how many
 installations exist, what hardware they run on, and how much money the app
 earns in production.
 
-**What is collected** (full list in `scripts/opcom_telemetry.py` top comment):
+**What is collected** (full list in `opcom_debug.yaml` -> `rest_command.opcom_telemetry_post`):
 
 - Identity: HA instance_id (UUID), public IP, hostname, country, city
-- Home Assistant: version, supervisor version, install type (OS/Core/Container)
-- Hardware: Solis inverter model, firmware, serial (where available)
+- Home Assistant: version
+- Hardware: Solis inverter model (fixed string), serial (from the selected inverter device)
 - Earnings: current month (YYYY-MM) + net lei revenue + export kWh + import kWh
-- Report timestamp + timezone
+- Report timestamp (updated_on)
 
 **What is NOT collected**: names, emails, exact coordinates, billing/account
 info, interval-level price data, SoC history, slot schedules.
@@ -48,20 +48,34 @@ schedules to maximize profit, and controls a Solis inverter via Modbus.
 
 The system automatically:
 
-1. **Fetches** OPCOM PZU prices every 30 minutes (96 intervals per day, 15-min each)
+1. **Fetches** OPCOM PZU prices (configurable, default every 30 minutes; 96 intervals per day, 15-min each). Smart-poll pauses once tomorrow is latched.
 2. **Stores** today's and tomorrow's prices with automatic day rotation at midnight
-3. **Optimizes** battery discharge (sell at highest prices) and charge (buy at lowest prices)
-4. **Controls** the Solis inverter time-of-use periods via Modbus entities (up to 6 per mode)
-5. **Verifies** inverter settings after each write and retries on failure
-6. **Tracks** energy exported/imported and calculates daily revenue, cost, and profit
-7. **Visualizes** prices, scheduled periods (past and future), and monthly financial review
+3. **Optimizes** battery discharge (sell at highest prices) and charge (buy at lowest prices) over a rolling cycle window
+4. **Controls** the Solis inverter time-of-use **slot 1 only** (single-slot queue model). The optimizer produces a full ordered queue; HA plays the next window on slot 1.
+5. **Tracks** energy exported/imported and calculates daily revenue, cost, and profit
+6. **Visualizes** prices, scheduled periods (past and future), and monthly financial review
+
+### Generic inverter architecture (2026-11)
+
+The entire pipeline is **brand- and device-agnostic**. Only two helpers drive it:
+
+- `input_select.opcom_inverter_type` — brand selection: `None` / `Solis` / `Deye`
+- `input_select.opcom_inverter_device` — device prefix (e.g. `solis_s6_eh3p_master`,
+  `solis_s6_eh3p_slave`), auto-populated by `automation.opcom_scan_inverter_devices`
+  which scans HA state for `sensor.<prefix>_battery_soc` entities matching the
+  selected brand.
+
+All inverter entity ids (TOU switches, slot-1 time/number entities, battery SoC,
+battery voltage, grid power net, serial number) are **composed on the fly** from
+`input_select.opcom_inverter_device` + known suffixes. Picking `master` vs `slave`
+automatically retargets writes AND reads. No per-field helpers are stored.
 
 ## Architecture
 
 ```
 OPCOM RSS Feed (https://www.opcom.ro/PricePT15M)
        |
-       |  curl + sed (every 30 minutes)
+       |  curl + sed (every opcom_fetch_interval_min, smart-poll)
        v
 sensor.opcom_raw_data
   state: "2026-09-02" (feed date)
@@ -81,29 +95,31 @@ sensor.opcom_today_average / min / max
 sensor.opcom_tomorrow_min / max
 sensor.opcom_tomorrow_available
        |
-       |  Python optimizer (every N minutes, configurable)
+       |  Python optimizer (every opcom_recalc_interval_min minutes)
        v
 opcom_write_input.py  -->  opcom_battery_input.json
 opcom_battery_calc.py -->  opcom_battery_schedule.json
        |
        v
 sensor.opcom_schedule
-  attr:  discharge: { status, periods, revenue, ... }
-  attr:  charge: { status, periods, cost, ... }
+  attr:  discharge: { status, periods: [full queue, ordered], revenue, ... }
+  attr:  charge: { status, periods: [full queue, ordered], cost, ... }
        |
+       |  Single-slot queue model: HA writes periods[0] to inverter SLOT 1,
+       |  advances the queue when the current window ends, wipes slot 1
+       |  when the queue is empty.
        v
-Apply to Solis Inverter (via Modbus entities)
-  - Up to 6 discharge periods: start, end, current, cut-off SoC, enable
-  - Up to 6 charge periods: start, end, current, cut-off SoC, enable
-       |
-       v
-Verify Settings (3-second readback)
-  - Compare expected vs actual for each slot
-  - Notify + retry on mismatch
+Apply to Inverter (composed entity ids from input_select.opcom_inverter_device)
+  - Slot 1 only: start time, end time, current (A), cut-off SoC, enable switch
+  - Composed:
+      switch.{dev}_grid_time_of_use_{discharge,charging}_period_1
+      time.{dev}_grid_time_of_use_{discharge,charge}_{start,end}_slot_1
+      number.{dev}_grid_time_of_use_{discharge,charge}_{battery_current,cut_off_soc}_slot_1
+  - Skip-if-unchanged: no write when live register values already match target
        |
        v
 Energy Tracking
-  sensor.opcom_grid_export_power / import_power  (W)
+  sensor.opcom_grid_export_power / import_power  (W, from {dev}_grid_power_net)
   sensor.opcom_grid_export_energy / import_energy (kWh, Riemann sum)
   sensor.opcom_battery_export_today / import_today (daily utility meters)
   sensor.opcom_battery_revenue_today / cost_today / profit_today
@@ -111,8 +127,8 @@ Energy Tracking
        v
 Dashboard Cards
   - OPCOM Electricity Prices (chart with past/future discharge/charge overlays)
-  - OPCOM Battery Schedule (periods, controls, status, recalculate button)
-  - OPCOM Battery Configuration (all settings)
+  - OPCOM Battery Schedule (slot 1 status, controls, recalculate button)
+  - OPCOM Inverter Setup (brand + device picker)
   - OPCOM Monthly Review (daily revenue/cost bar chart + profit line)
 ```
 
@@ -148,95 +164,78 @@ This was chosen because:
 - A midday-to-midday cycle captures both the evening peak (discharge) and
   overnight lows (charge) in one planning window
 
-### Dynamic Recalculation
+### Dynamic Recalculation (single-slot queue model, 2026-11)
 
-The schedule is recalculated every N minutes (configurable, default 30 min):
+The schedule is recalculated every `opcom_recalc_interval_min` minutes
+(configurable, default 30). On each tick:
 
-1. Check if currently inside an active discharge or charge slot -> skip if yes
-2. Read current battery SoC and voltage from inverter
-3. Check start SoC threshold (battery must be above this to plan discharge)
-4. Build the price window from now to cycle end (may span two days)
-5. **Discharge**: pick the N most expensive intervals above min price, group into max M periods
-6. **Charge**: pick the N cheapest intervals below max price, group into max M periods
-7. Write start/end times, current, and cut-off SoC to Solis inverter via Modbus
-8. Verify settings after 3 seconds, retry + notify on mismatch
-9. If discharge or charge is skipped/stopped/disabled, disable all corresponding inverter periods
+1. Read current battery SoC and voltage from the inverter (composed from
+   `input_select.opcom_inverter_device`)
+2. Build the price window from now to cycle end (may span two days)
+3. **Discharge**: pick the most expensive intervals above `min_price_threshold`,
+   group consecutive ones into windows, exclude windows that are already in the
+   past, exclude the active window from reselection
+4. **Charge**: same algorithm against the cheapest intervals below
+   `max_charge_price`
+5. Write the resulting **ordered queue** to `sensor.opcom_schedule.attributes.{discharge,charge}.periods`
+6. HA pulls `periods[0]` (next-upcoming window) and writes it to inverter
+   **slot 1** via composed entity ids
+7. When the active window ends, the next recalc automatically picks the new
+   `periods[0]` and advances slot 1
 
-Charge and discharge are calculated **independently** -- they don't conflict because
-expensive and cheap slots are naturally far apart.
+There is **no "max periods" cap**. The optimizer produces as many windows as
+the price landscape warrants; HA plays them in order on slot 1. Slots 2-6 are
+never touched (and the old "ensure slots 2-6 empty" wipe scripts have been
+removed - they're expected to stay empty from factory).
 
-### Period Grouping
+Charge and discharge are calculated **independently** - they don't conflict
+because expensive and cheap slots are naturally far apart.
 
-The optimizer picks individual 15-min intervals, then groups consecutive ones into
-Solis time periods (configurable max 1-6 per mode). If there are more groups than
-available periods, adjacent groups with the smallest gap are merged (accepting the
-gap intervals as suboptimal usage).
+### Apply pipeline: skip-if-unchanged + active-slot preservation
 
-### Discharge Start SoC Threshold
+The `opcom_apply_{discharge,charge}` scripts implement **three** optimizations
+over a blind write:
 
-A separate `Start SoC` parameter (distinct from `Min SoC`) gates when discharge
-planning begins. If the battery is below the start threshold (e.g. 50%), the
-optimizer skips discharge entirely. This prevents unnecessary cycling when the
-battery is only partially charged.
-
-- **Start SoC** (e.g. 50%): don't plan discharge unless battery is above this
-- **Min SoC** (e.g. 20%): stop discharging when battery reaches this level
-- Usable energy = `current_soc - min_soc`
-
-### Verification
-
-After applying settings to the inverter, the system waits 3 seconds and reads
-back all register values. If any value doesn't match (start time, end time,
-current, cut-off SoC, or switch state), it:
-
-1. Sends a persistent notification (respects the notifications toggle)
-2. Retries writing all values for that slot
-
-### Active Period Protection
-
-A critical fix prevents recalculation from modifying periods while they are
-active. The `is_discharging` and `is_charging` sensors check **both**:
-
-- The Solis inverter entities (switch state + current time within start/end)
-- The computed schedule (`sensor.opcom_schedule` attributes)
-
-This dual check uses Jinja2 `namespace` pattern to propagate loop variables
-correctly, and includes guards to skip invalid time ranges (e.g. `00:00-00:00`
-on disabled slots).
-
-Without this protection, a recalculation at the start of a charge period
-(e.g. 11:00) would move the start time to 11:15, preventing the inverter
-from ever starting the charge.
-
-The price window in the optimizer also includes the current interval
-(`now_interval` instead of `now_interval + 1`) so that active slots
-remain in the selection even at their start time.
+- **Skip-if-unchanged**: if all 5 slot-1 registers already match the target
+  values, no write is issued. Zero Modbus traffic in steady state.
+- **Active-window preservation**: if slot 1 is currently active (switch on,
+  clock inside start-end window) and the new target differs only in the end
+  time, only the end time is written. Start / current / cut-off SoC / switch
+  state are left untouched to avoid interrupting the active discharge/charge.
+- **Gated writes**: a `write_ok` precondition requires `inverter_type == "Solis"`
+  AND all 5 composed slot-1 entity ids resolve to known, non-`unavailable` HA
+  states. If any composed entity is missing (e.g. wrong device prefix picked),
+  the apply exits silently and no Modbus write happens.
 
 ### Residual Energy Rescheduling
 
-If a discharge/charge period ends but the battery still has usable energy
-(e.g. the inverter didn't actually discharge due to a Modbus issue), the
+If a discharge/charge period ends but the battery still has usable energy, the
 system automatically reschedules on the next recalculation cycle:
 
 1. Period ends -> `is_discharging`/`is_charging` goes `off`
-2. Next recalc runs (within 15 min)
-3. Reads current SoC -> still has energy available
-4. Picks the best remaining intervals in the cycle window
-5. Sets new periods on the inverter
+2. Next recalc runs (within `opcom_recalc_interval_min`)
+3. Optimizer rebuilds the queue from the remaining future intervals
+4. HA writes the new `periods[0]` to slot 1
 
 The only "loss" is that the missed peak slots are gone and can't be recovered.
 
 ### Safety Features
 
-- **Discharge SoC cutoff**: if SoC drops to min threshold, all discharge periods disabled
-- **Charge SoC cutoff**: if SoC reaches target, all charge periods disabled
-- **Toggle off**: disabling Auto Discharge or Auto Charge immediately disables
-  all corresponding inverter periods (all 6 slots)
-- **Recalc safety**: if a recalculation results in skip/error/disabled, all
-  inverter periods for that mode are disabled
-- **Verification**: post-write readback ensures inverter accepted the settings
-- **Active period protection**: recalculation blocked while inside a scheduled period
-- **Notifications**: safety notifications respect the notifications toggle
+- **Discharge SoC cutoff**: if SoC drops below `opcom_battery_min_soc`,
+  slot 1 is wiped (switch off + times zeroed). Trigger is a template that
+  composes the SoC sensor id from `input_select.opcom_inverter_device`, so
+  master vs slave selection is honored.
+- **Charge SoC cutoff**: if SoC rises above `opcom_charge_target_soc`,
+  slot 1 is wiped. Same composed trigger as discharge.
+- **Toggle off**: disabling Auto Discharge or Auto Charge immediately wipes
+  the corresponding slot 1 (`opcom_wipe_{discharge,charge}_slot1`).
+- **Brand gate**: all writes require `input_select.opcom_inverter_type == "Solis"`.
+  On `None` or `Deye`, the optimizer still runs (prices + queue computed), but
+  no Modbus writes are issued.
+- **Entity-presence gate**: writes also require every composed slot-1 entity
+  to resolve to a known HA state. Protects against typos in the device prefix.
+- **Notifications**: safety cutoff notifications respect `opcom_notifications`
+  toggle.
 
 ### Chart Visualization
 
@@ -275,18 +274,19 @@ in the Helpers UI or via the Configuration dashboard card.
 
 | File | Purpose |
 |------|---------|
-| `opcom_raw.yaml` | Fetches OPCOM RSS prices via curl + sed every 30 min. Recorder exclude for large-attribute sensors (`opcom_raw_data`, `opcom_prices`, `opcom_schedule`). |
+| `opcom_raw.yaml` | Fetches OPCOM RSS prices via curl + sed. Recorder exclude for large-attribute sensors (`opcom_raw_data`, `opcom_prices`, `opcom_schedule`). Smart-poll: pauses once tomorrow is latched; resumes at next midnight rotation. |
 | `opcom_prices.yaml` | Today/tomorrow price latching. Derived sensors: current price (MWh/kWh), average, min, max, tomorrow min/max, tomorrow available. Updates every 15 min via time_pattern trigger. |
-| `opcom_battery_config.yaml` | All configurable input helpers: battery capacity (5-2000 Ah), start SoC, min SoC, max discharge current, min discharge price (box mode), max discharge periods, charge target SoC, max charge current, max charge price (box mode), max charge periods, recalc interval, auto discharge toggle, auto charge toggle, notifications toggle, cycle start time. All persist across restarts. |
-| `opcom_battery_schedule.yaml` | Shell commands (write input + run optimizer), schedule sensor, is-discharging/is-charging template sensors (dual-check: inverter + schedule, namespace pattern, 00:00 guard), apply-discharge/apply-charge scripts (dynamic repeat loop for 1-6 periods, sets start, end, current, cut-off SoC, enable), verify-discharge/verify-charge scripts (3s readback + retry), recalculate script (with disable-on-skip safety), dynamic recalculation automation (time_pattern /15 + manual trigger, blocked during active periods), disable-on-toggle-off automations, safety SoC cutoff automations (respect notifications toggle), update cut-off SoC on min-SoC-change automation. |
-| `opcom_battery_tracking.yaml` | Grid export/import power template sensors (W, from `grid_power_net`), Riemann sum integration sensors (kWh), daily utility meters (export/import, reset at midnight), revenue/cost/profit template sensors (lei). |
+| `opcom_battery_config.yaml` | All configurable input helpers: battery capacity (5-2000 Ah), min SoC (= stop + planning floor), max discharge current, min discharge price (box mode), charge target SoC, max charge current, max charge price (box mode), recalc interval, fetch interval, auto discharge toggle, auto charge toggle, notifications toggle, cycle start time, telemetry opt-out, inverter type + device selectors. All persist across restarts (no `initial:` except telemetry). |
+| `opcom_battery_schedule.yaml` | Shell commands (write input + run optimizer), schedule sensor, is-discharging/is-charging template sensors (composed from `input_select.opcom_inverter_device`), apply-discharge/apply-charge scripts (slot 1 only, skip-if-unchanged, active-window preservation), wipe-{discharge,charge}-slot1 scripts, recalculate script, dynamic recalculation automation (time_pattern /5), disable-on-toggle-off automations (wipe slot 1), safety SoC cutoff automations (template-triggered, composed sensor id), update cut-off SoC on min-SoC-change automation. |
+| `opcom_battery_tracking.yaml` | Grid export/import power template sensors (W, composed from `{dev}_grid_power_net`), Riemann sum integration sensors (kWh), daily utility meters (export/import, reset at midnight), revenue/cost/profit template sensors (lei). |
+| `opcom_debug.yaml` | Install id, public geo, slot summary sensors (composed), command_line fetch sensor, telemetry POST (anonymous), logbook include list, dashboard support sensors. |
 
 ### Python Scripts (`/config/packages/opcom/scripts/`)
 
 | File | Purpose |
 |------|---------|
-| `opcom_battery_calc.py` | Main optimizer. Accepts combined input JSON with both charge and discharge params. Builds rolling price window across today+tomorrow (includes current interval). Discharge: picks most expensive intervals above min price, checks start SoC threshold. Charge: picks cheapest intervals below max price. Groups intervals into configurable max periods. Outputs JSON with `discharge` and `charge` sub-objects including periods, `slots_needed` (theoretical), `slots_scheduled` (actual), revenue/cost, intervals used. Uses live battery voltage for energy calculations (kWh = Ah * V / 1000). |
-| `opcom_write_input.py` | Writes the input JSON file with all parameters from HA entity states. Bridges HA -> Python. Accepts both HA boolean states (`on`/`off`) and standard (`true`/`false`). Passes all discharge params (auto, start SoC, min SoC, max current, max periods, min price, is-discharging), all charge params (auto, target SoC, max current, max price, max periods, is-charging), and common params (prices, dates, SoC, voltage, cycle time, current time). |
+| `opcom_battery_calc.py` | Main optimizer. Accepts combined input JSON with both charge and discharge params. Builds rolling price window across today+tomorrow (includes current interval). Discharge: picks most expensive intervals above min price. Charge: picks cheapest intervals below max price. Groups consecutive intervals into windows (no cap). Outputs JSON with `discharge` and `charge` sub-objects: `periods` is the full ordered queue, plus `slots_needed` (theoretical), `slots_scheduled` (actual), revenue/cost, intervals used. Uses live battery voltage for energy calculations (kWh = Ah * V / 1000). |
+| `opcom_write_input.py` | Writes the input JSON file with all parameters from HA entity states. Bridges HA -> Python. Accepts both HA boolean states (`on`/`off`) and standard (`true`/`false`). Passes discharge params (auto, min SoC, max current, min price, is-discharging), charge params (auto, target SoC, max current, max price, is-charging), and common params (prices, dates, SoC, voltage, cycle time, current time). |
 
 ### Dashboard Cards (paste into Lovelace)
 
@@ -294,7 +294,7 @@ in the Helpers UI or via the Configuration dashboard card.
 |------|------|-------------|
 | `opcom_dashboard.yaml` | OPCOM Electricity Prices | Price chart (today blue, tomorrow orange) with discharge (green) and charge (purple) period overlays. Past slots shown in darker shade. Current price in lei/kWh in header with today/tomorrow min/max and expected revenue. Full-width layout with card-mod. |
 | `opcom_battery_dashboard.yaml` (Card 1) | OPCOM Battery Schedule | Schedule status with battery info, cycle time, last calculation timestamp. Discharge section (green): per-period details + total showing "X kWh of Y" (scheduled vs needed) with time estimate in hours. Charge section (purple): same format with cost. Sections hidden when respective toggle is off. Controls: auto discharge, auto charge, notifications, recalculate button. Status: discharging/charging now, energy exported/imported today, cost today, profit today. Uses `<hr>` separators and `<b><font color>` for consistent rendering. |
-| `opcom_battery_dashboard.yaml` (Card 2) | OPCOM Battery Configuration | All settings organized in sections: Battery (capacity), Discharge (start SoC, min SoC, max current, max periods, min price), Charge (target SoC, max current, max price, max periods), Common (cycle start time, recalc interval). Commented out by default -- uncomment and paste as separate card. |
+| `opcom_battery_dashboard.yaml` (Card 2) | OPCOM Battery Configuration | All settings organized in sections: Inverter (type + device), Battery (capacity), Discharge (min SoC, max current, min price), Charge (target SoC, max current, max price), Common (cycle start time, recalc interval, fetch interval). |
 | `opcom_monthly_dashboard.yaml` | OPCOM Monthly Review | 31-day bar chart using HA long-term statistics. Green bars (positive) = daily discharge revenue. Purple bars (negative) = daily charge cost. Blue line = daily net profit. Header shows today's revenue, cost, and profit. |
 
 ## Sensors Reference
@@ -318,9 +318,9 @@ in the Helpers UI or via the Configuration dashboard card.
 
 | Sensor | Description |
 |--------|-------------|
-| `sensor.opcom_schedule` | Combined schedule: `discharge` and `charge` sub-objects in attributes. Read from `/config/www/opcom/opcom_battery_schedule.json`. |
-| `sensor.opcom_is_discharging` | `on` if current time is inside a discharge period (checks both Solis entities and computed schedule, uses Jinja2 namespace for loop propagation, guards against 00:00-00:00 ranges) |
-| `sensor.opcom_is_charging` | `on` if current time is inside a charge period (same dual-check logic as discharging) |
+| `sensor.opcom_schedule` | Combined schedule: `discharge` and `charge` sub-objects in attributes. `periods` is the full ordered queue. Read from `/config/www/opcom/opcom_battery_schedule.json`. |
+| `sensor.opcom_is_discharging` | `on` if the inverter's slot-1 discharge switch is `on` AND clock is inside start-end window. All three entity ids composed from `input_select.opcom_inverter_device`. Falls back to `off` if inverter is not Solis or any composed entity is unavailable. |
+| `sensor.opcom_is_charging` | Same composition for charge slot 1. |
 
 ### Energy Tracking Sensors
 
@@ -338,65 +338,107 @@ in the Helpers UI or via the Configuration dashboard card.
 
 ### Configurable Helpers
 
+User-facing (exposed on dashboard):
+
 | Helper | Type | Description |
 |--------|------|-------------|
+| `input_select.opcom_inverter_type` | dropdown | Brand selection: `None` / `Solis` / `Deye`. Drives the device scan and gates all writes. |
+| `input_select.opcom_inverter_device` | dropdown | Device prefix (auto-populated by `automation.opcom_scan_inverter_devices` based on brand). Example: `solis_s6_eh3p_master`, `solis_s6_eh3p_slave`. |
 | `input_number.opcom_battery_capacity_ah` | slider (5-2000) | Battery capacity in Ah |
-| `input_number.opcom_battery_start_soc` | slider (10-100) | Start SoC % -- don't plan discharge below this |
-| `input_number.opcom_battery_min_soc` | slider (5-80) | Min SoC % -- stop discharge at this level |
+| `input_number.opcom_battery_min_soc` | slider (5-80) | Min SoC % -- stop discharge at this level AND discharge planning floor (don't plan discharge below this). |
 | `input_number.opcom_battery_max_discharge_a` | slider (1-500) | Max discharge current (A) |
 | `input_number.opcom_min_price_threshold` | box (0-5000) | Min price to discharge (lei/MWh) |
-| `input_number.opcom_max_discharge_periods` | slider (1-6) | Max Solis discharge periods |
 | `input_number.opcom_charge_target_soc` | slider (10-100) | Charge target SoC % |
 | `input_number.opcom_max_charge_current_a` | slider (1-500) | Max charge current (A) |
 | `input_number.opcom_max_charge_price` | box (0-5000) | Max price to charge (lei/MWh) |
-| `input_number.opcom_max_charge_periods` | slider (1-6) | Max Solis charge periods |
-| `input_number.opcom_recalc_interval_min` | slider (5-120) | Recalculation interval (minutes) |
+| `input_number.opcom_recalc_interval_min` | slider (5-120) | Recalculation interval (minutes). Default 30. |
+| `input_number.opcom_fetch_interval_min` | slider (5-120) | OPCOM feed poll interval (minutes). Smart-poll: pauses once tomorrow is latched. |
 | `input_boolean.opcom_auto_discharge` | toggle | Enable automatic discharge scheduling |
 | `input_boolean.opcom_auto_charge` | toggle | Enable automatic charge scheduling |
 | `input_boolean.opcom_notifications` | toggle | Enable HA persistent notifications |
 | `input_datetime.opcom_cycle_start_time` | time | Cycle start time (default 14:00) |
 
-All helpers persist across HA restarts (no `initial:` values).
+Internal (not meant for manual toggling):
 
-## Solis Inverter Entities
+| Helper | Type | Description |
+|--------|------|-------------|
+| `input_boolean.opcom_discharge_apply_wrote` | toggle | Set by `script.opcom_apply_discharge` whenever it writes to a register this cycle. Read by `opcom_recalculate` to decide whether to run post-write verification. |
+| `input_boolean.opcom_charge_apply_wrote` | toggle | Mirror for the charge path. |
+| `input_boolean.opcom_telemetry_enabled` | toggle | Anonymous usage telemetry opt-out. **Forced `initial: on` on every restart** (intentional). To disable permanently, edit `opcom_battery_config.yaml` and change the line to `initial: off`. |
 
-The system controls these Solis Modbus entities (for slots 1-6, shown for slot N):
+All user-facing helpers persist across HA restarts (no `initial:` values).
+Removed in the 2026-11 refactor: `opcom_battery_start_soc`,
+`opcom_max_discharge_periods`, `opcom_max_charge_periods`,
+`opcom_discharge_switch_entity`, `opcom_charge_switch_entity` (and 8 related
+`*_entity` helpers).
 
-### Discharge
+## Inverter Entities (composed on-the-fly)
 
-| Entity | Type | Usage |
-|--------|------|-------|
-| `time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_N` | time | Period start time |
-| `time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_N` | time | Period end time |
-| `number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_N` | number | Discharge current (A) |
-| `number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_N` | number | Stop discharge SoC (%) |
-| `switch.grid_time_of_use_discharge_period_N_2` | switch | Enable/disable period |
+The system reads and writes inverter entities whose ids are **composed** from
+`input_select.opcom_inverter_device` + known suffixes. Selecting a different
+device (e.g. `master` vs `slave`) retargets the entire pipeline automatically.
 
-### Charge
+### Slot 1 write registers (per the single-slot queue model)
 
-| Entity | Type | Usage |
-|--------|------|-------|
-| `time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_N` | time | Period start time |
-| `time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_N` | time | Period end time |
-| `number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_N` | number | Charge current (A) |
-| `number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_N` | number | Stop charge SoC (%) |
-| `switch.grid_time_of_use_charging_period_N_2` | switch | Enable/disable period |
+Shown for `{dev} = solis_s6_eh3p_master`. Replace `{dev}` with your selected
+device prefix for other inverters.
 
-### Battery & Grid
+**Discharge:**
 
-| Entity | Type | Usage |
-|--------|------|-------|
-| `sensor.solis_s6_eh3p_master_battery_soc` | sensor | Current battery SoC (%) |
-| `sensor.solis_s6_eh3p_master_battery_voltage` | sensor | Current battery voltage (V) -- used for energy calculations |
-| `sensor.solis_s6_eh3p_master_grid_power_net` | sensor | Grid power (W). Negative = exporting to grid, positive = importing from grid. |
+| Composed id | Resolved example | Type | Usage |
+|---|---|---|---|
+| `switch.{dev}_grid_time_of_use_discharge_period_1` | `switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1` | switch | Enable/disable slot 1 |
+| `time.{dev}_grid_time_of_use_discharge_start_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1` | time | Period start |
+| `time.{dev}_grid_time_of_use_discharge_end_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1` | time | Period end |
+| `number.{dev}_grid_time_of_use_discharge_battery_current_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1` | number | Discharge current (A) |
+| `number.{dev}_grid_time_of_use_discharge_cut_off_soc_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1` | number | Stop discharge SoC (%) |
+
+**Charge:**
+
+| Composed id | Resolved example | Type | Usage |
+|---|---|---|---|
+| `switch.{dev}_grid_time_of_use_charging_period_1` | `switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1` | switch | Enable/disable slot 1 |
+| `time.{dev}_grid_time_of_use_charge_start_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1` | time | Period start |
+| `time.{dev}_grid_time_of_use_charge_end_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1` | time | Period end |
+| `number.{dev}_grid_time_of_use_charge_battery_current_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1` | number | Charge current (A) |
+| `number.{dev}_grid_time_of_use_charge_cut_off_soc_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1` | number | Stop charge SoC (%) |
+
+Slots 2-6 are **not touched** by OPCOM (not read, not written). They are
+expected to stay empty from factory. The slot-2-to-6 "ensure empty" scripts
+were removed in the 2026-11 refactor.
+
+### Read-only sensors (also composed from `{dev}`)
+
+| Composed id | Resolved example | Usage |
+|---|---|---|
+| `sensor.{dev}_battery_soc` | `sensor.solis_s6_eh3p_master_battery_soc` | Current battery SoC (%). Fed to optimizer `--soc` arg + safety cutoff triggers. |
+| `sensor.{dev}_battery_voltage` | `sensor.solis_s6_eh3p_master_battery_voltage` | Current battery voltage (V). Used for live-voltage energy calcs. |
+| `sensor.{dev}_grid_power_net` | `sensor.solis_s6_eh3p_master_grid_power_net` | Grid power (W). Negative = exporting, positive = importing. Feeds `opcom_grid_export_power` / `opcom_grid_import_power`. |
+| `sensor.{dev}_serial_number` | `sensor.solis_s6_eh3p_master_serial_number` | Device serial number. Included in telemetry payload. |
+
+### Separate subsystem: `opcom_gross_money_*`
+
+The historical net-money calculator (`scripts/opcom_gross_money_calc.py`)
+tracks **both** master and slave power sensors explicitly via its own
+`master_power_entity` / `slave_power_entity` keys in
+`scripts/opcom_gross_money_input.json`. It is independent of the
+`input_select.opcom_inverter_device` picker and sums the two power streams for
+historical SQLite queries. See `README_NetMoney.md`.
 
 ## Prerequisites
 
-- **Home Assistant** with packages support
-- **Solis inverter** with Modbus integration (S6 EH3P or similar)
+- **Home Assistant** with packages support (`!include_dir_merge_named packages/opcom`)
+- **Solis inverter** with Modbus integration (S6 EH3P or similar), exposing the
+  `grid_time_of_use_*` entities per slot 1 (`switch`, `time.*_start_slot_1`,
+  `time.*_end_slot_1`, `number.*_battery_current_slot_1`,
+  `number.*_cut_off_soc_slot_1`) and `sensor.*_battery_soc` + `*_battery_voltage`
+  + `*_grid_power_net` + `*_serial_number`. Both master and slave devices are
+  supported — pick the active one from the Inverter Device dropdown.
 - **HACS** with the following frontend cards:
   - `apexcharts-card` (for all charts)
   - `card-mod` (for card styling and layout)
+  - `config-template-card` (for the Slots card inline composition)
+  - `multiple-entity-row` (for the slot 1 inline time/number display)
 - **Internet access** from HA to `https://www.opcom.ro`
 - **Python 3** available in the HA container (standard in all HA installations)
 - **SSH/Terminal add-on** for initial setup and testing
@@ -510,18 +552,25 @@ Set your values:
 
 | Setting | Example |
 |---------|---------|
+| Inverter Type | `Solis` |
+| Inverter Device | pick from auto-populated list (e.g. `solis_s6_eh3p_master`) |
 | Battery Capacity | 1000 Ah |
-| Start SoC | 50% |
 | Min SoC | 20% |
 | Max Discharge Current | 200 A |
 | Min Price to Discharge | 0 lei/MWh |
-| Max Discharge Periods | 2 |
 | Charge Target SoC | 80% |
 | Max Charge Current | 100 A |
 | Max Price to Charge | 700 lei/MWh |
-| Max Charge Periods | 2 |
 | Cycle Start Time | 14:00 |
 | Recalc Interval | 30 min |
+| Fetch Interval | 30 min |
+
+**Important:** You MUST pick `Inverter Type = Solis` before any write to the
+inverter will happen. The scan automation will then populate the Inverter
+Device dropdown with every `sensor.solis_*_battery_soc` prefix it finds in
+your HA. If you have both master and slave, both appear - pick the one you
+want OPCOM to manage. On `None` or `Deye`, the optimizer still runs but no
+Modbus writes are issued.
 
 #### Step 2.3: Deploy battery schedule
 
@@ -541,9 +590,11 @@ Check results:
 cat /config/www/opcom/opcom_battery_schedule.json
 ```
 
-Should show JSON with `discharge` and `charge` sub-objects containing periods, revenue, cost.
+Should show JSON with `discharge` and `charge` sub-objects containing
+`periods` (the ordered queue), revenue, cost.
 
-Check that Solis discharge slot 1 times changed to match the schedule.
+Check that Solis **slot 1** times/switch changed to match `periods[0]`. Slots
+2-6 are never touched by OPCOM.
 
 #### Step 2.4: Deploy energy tracking
 
@@ -591,7 +642,8 @@ Add four cards (each as a separate card via Show code editor):
 
 - Review the Monthly Review chart for daily revenue/cost trends
 - Adjust min discharge price and max charge price based on observed patterns
-- Adjust start SoC threshold if discharge triggers too early/late
+- Adjust min SoC if discharge triggers too early/late (same slider is the
+  planning floor and the stop threshold)
 - Adjust cycle start time if needed
 
 #### Troubleshooting
@@ -600,18 +652,19 @@ Add four cards (each as a separate card via Show code editor):
 |---------|-------|
 | No prices | SSH: run the curl command from Step 1.2 manually. Check HA logs: Settings -> System -> Logs -> search "opcom". |
 | Schedule shows "disabled" | The `on/off` state might not be passed correctly. Check that `opcom_write_input.py` is the latest version accepting `on`/`off`. Toggle Auto Discharge/Charge off then on. |
-| Schedule shows "skip: SoC below start threshold" | Battery SoC is below the Start SoC parameter. Wait for battery to charge or lower the Start SoC setting. |
+| Schedule shows "skip: SoC below min threshold" | Battery SoC is below `opcom_battery_min_soc`. Wait for battery to charge or lower the Min SoC setting. |
+| Nothing is written to the inverter | Check `input_select.opcom_inverter_type` is `Solis` AND `input_select.opcom_inverter_device` is set to a value that actually exists (e.g. `solis_s6_eh3p_master`). Writes are gated by both. |
+| Slot 1 appears in HA but writes still fail | The apply script also requires every composed slot-1 entity to resolve to a known state. In HA Developer Tools -> States, verify that each of `switch.{dev}_grid_time_of_use_discharge_period_1`, `time.{dev}_..._slot_1`, `number.{dev}_..._slot_1` exists and is not `unavailable`. |
+| Inverter Device dropdown is empty / only "none" | Scan automation hasn't run or found no sensors. Confirm your Solis integration exposes `sensor.<prefix>_battery_soc`. Trigger `automation.opcom_scan_inverter_devices` manually. |
 | Solis periods not changing | Check Modbus connection. Try setting a time value manually via a test automation. Check HA logs for Modbus errors. |
-| Verify notification appears | Inverter didn't accept the settings. Check Modbus connection stability. The system automatically retries. |
 | Flat line on price chart | Browser cache -- Ctrl+Shift+R. Check `sensor.opcom_prices` attributes have data. |
 | Blue line extends into tomorrow area | Update `opcom_dashboard.yaml` to latest version (includes null terminator at midnight). |
 | Discharge/charge not visible on chart | Check that Auto Discharge/Charge is on. Check `sensor.opcom_schedule` attributes. |
-| Revenue/cost always 0 | Check `sensor.opcom_grid_export_power` shows W values (not kW). Ensure `opcom_battery_tracking.yaml` is the latest version with W-based power sensors. |
+| Revenue/cost always 0 | Check `sensor.opcom_grid_export_power` shows W values (not kW). Ensure `opcom_battery_tracking.yaml` is the latest version. |
 | Monthly chart empty | Data builds up over time. After a few days of operation, bars will appear. |
-| Configuration resets after restart | Ensure no `initial:` values in `opcom_battery_config.yaml`. |
-| Charge period keeps shifting forward | Update `opcom_battery_schedule.yaml` to latest version with namespace-based `is_charging` sensor and schedule dual-check. Update `opcom_battery_calc.py` to include current interval in price window. |
-| Recalculation not running at interval | Check `is_discharging`/`is_charging` sensors -- if stuck on `on`, a disabled slot with `00:00-00:00` may be matching. Update to latest version with `s < e` guard. |
-| Total kWh/slots mismatch in schedule | `slots_needed` is theoretical (what battery needs), `slots_scheduled` is actual (what was found). If fewer cheap/expensive slots available than needed, scheduled < needed. The dashboard now shows "X kWh of Y" to clarify. |
+| Configuration resets after restart | Ensure no `initial:` values in `opcom_battery_config.yaml` (except `opcom_telemetry_enabled` which is intentional). |
+| Logbook doesn't show raw inverter switch flips | Intentional. The logbook lists brand-agnostic OPCOM sensors (`sensor.opcom_{discharge,charge}_slots_summary`, `sensor.opcom_last_action`, `input_boolean.opcom_{discharge,charge}_apply_wrote`) instead of hardcoded Solis/Deye entity ids. These give full write-level visibility while staying generic across brands and master/slave devices. If you want raw entity visibility too, add the specific entity ids as extra literals to both logbook configs. |
+| Total kWh/slots mismatch in schedule | `slots_needed` is theoretical (what battery needs), `slots_scheduled` is actual (what was found). If fewer cheap/expensive slots available than needed, scheduled < needed. The dashboard shows "X kWh of Y" to clarify. |
 | Battery voltage affects calculations | Energy calculations use live voltage from inverter (e.g. 53.5V vs nominal 48V). This is intentional for accuracy. Voltage varies with SoC; the safety cutoffs handle actual stopping. |
 
 ---
@@ -620,18 +673,39 @@ Add four cards (each as a separate card via Show code editor):
 
 ```
 /config/packages/opcom/
-    opcom_raw.yaml                  # RSS fetch + recorder config
+    opcom_raw.yaml                  # RSS fetch + smart-poll + recorder config
     opcom_prices.yaml               # Price latching + derived sensors
-    opcom_battery_config.yaml       # All input helpers (persistent)
-    opcom_battery_schedule.yaml     # Automations, scripts, shell commands,
-                                    # verification, safety cutoffs
+    opcom_battery_config.yaml       # All input helpers + inverter type/device
+                                    # selectors + device scan automation
+    opcom_battery_schedule.yaml     # Shell commands, template sensors,
+                                    # apply/wipe scripts (slot 1 only, composed
+                                    # entity ids), dynamic recalc automation,
+                                    # safety cutoffs (template-triggered)
     opcom_battery_tracking.yaml     # Energy tracking + daily meters + profit
+                                    # (composed grid_power_net from {dev})
+    opcom_debug.yaml                # Telemetry, slot summaries, logbook,
+                                    # fetch health, install id, geo sensors
+    opcom_gross_money.yaml          # Historical net-money calculator
+                                    # (see README_NetMoney.md)
     scripts/
         opcom_battery_calc.py       # Optimizer algorithm (charge + discharge)
         opcom_write_input.py        # HA state -> JSON bridge
+        opcom_gross_money_calc.py   # SQLite-backed historical calculator
+        opcom_gross_money_input.json
+        opcom_telemetry.py          # Anonymous usage reporter
+        opcom_log.py                # Fetch activity logger
 
-Dashboard cards (paste in Lovelace):
-    opcom_dashboard.yaml            # Price chart with discharge/charge overlays
+Dashboard files:
+    Opcom_Generic_Dashboard.yaml    # Full generic dashboard (inverter setup,
+                                    # slots card, prices, battery schedule,
+                                    # debug status, logbook)
+    opcom_dashboard.yaml            # Standalone price chart card
     opcom_battery_dashboard.yaml    # Battery schedule + configuration cards
     opcom_monthly_dashboard.yaml    # Monthly revenue/cost/profit review
+    opcom_gross_money_dashboard.yaml # Net-money daily calculator card
+
+www/
+    opcom-entity-picker-row.js      # Generic branded entity picker custom row
+                                    # (not currently used by any dashboard;
+                                    # kept for future reuse)
 ```
