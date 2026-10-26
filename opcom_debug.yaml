@@ -105,8 +105,8 @@ rest_command:
         "country":            {{ (states('sensor.opcom_public_geo') or '') | to_json }},
         "city":               {{ (state_attr('sensor.opcom_public_geo', 'city') or '') | to_json }},
         "ha_version":         {{ (state_attr('sensor.opcom_install_id', 'ha_version') or '') | to_json }},
-        "inverter_model":     "Solis S6 EH3P",
-        "inverter_serial":    {{ (states('sensor.' ~ states('input_select.opcom_inverter_device') ~ '_serial_number') or '') | to_json }},
+        "inverter_model":     {{ (states('input_select.opcom_inverter_device') or 'unknown') | to_json }},
+        "inverter_serial":    {{ (states(states('sensor.opcom_entity_serial_number')) or '') | to_json }},
         "month":              {{ now().strftime('%Y-%m') | to_json }},
         "month_revenue_lei":  {{ states('sensor.opcom_gross_money_month_net') | float(0) }},
         "month_export_kwh":   {{ states('sensor.opcom_gross_money_month_export_kwh') | float(0) }},
@@ -510,17 +510,16 @@ template:
       - name: "OPCOM Discharge Slots Summary"
         unique_id: opcom_discharge_slots_summary
         # Single-slot model: only slot 1 is ever used.
-        # All entity ids are composed from input_select.opcom_inverter_device.
+        # All entity ids are resolved by the global registry
+        # (sensor.opcom_entity_discharge_*).
         state: >-
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' %}
+          {% set sw = states('sensor.opcom_entity_discharge_switch') %}
           {{ 'on' if is_state(sw, 'on') else 'off' }}
         attributes:
           slot_1: >-
-            {% set dev = states('input_select.opcom_inverter_device') %}
-            {% set st = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_start_slot_1' %}
-            {% set en = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_end_slot_1' %}
-            {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' %}
+            {% set sw = states('sensor.opcom_entity_discharge_switch') %}
+            {% set st = states('sensor.opcom_entity_discharge_start') %}
+            {% set en = states('sensor.opcom_entity_discharge_end') %}
             {{ states(st) }} -> {{ states(en) }} [{{ states(sw) }}]
 
   # ---------------------------------------------------------------------------
@@ -531,15 +530,13 @@ template:
         unique_id: opcom_charge_slots_summary
         # Single-slot model: only slot 1 is ever used.
         state: >-
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' %}
+          {% set sw = states('sensor.opcom_entity_charge_switch') %}
           {{ 'on' if is_state(sw, 'on') else 'off' }}
         attributes:
           slot_1: >-
-            {% set dev = states('input_select.opcom_inverter_device') %}
-            {% set st = 'time.'   ~ dev ~ '_grid_time_of_use_charge_start_slot_1' %}
-            {% set en = 'time.'   ~ dev ~ '_grid_time_of_use_charge_end_slot_1' %}
-            {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' %}
+            {% set sw = states('sensor.opcom_entity_charge_switch') %}
+            {% set st = states('sensor.opcom_entity_charge_start') %}
+            {% set en = states('sensor.opcom_entity_charge_end') %}
             {{ states(st) }} -> {{ states(en) }} [{{ states(sw) }}]
 
 

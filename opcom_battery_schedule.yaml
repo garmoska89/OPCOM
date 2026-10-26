@@ -34,9 +34,9 @@ shell_command:
     --tomorrow-prices '{{ state_attr("sensor.opcom_prices", "tomorrow_prices") }}'
     --today-date '{{ state_attr("sensor.opcom_prices", "today_date") }}'
     --tomorrow-date '{{ state_attr("sensor.opcom_prices", "tomorrow_date") }}'
-    --soc {{ states("sensor." ~ states("input_select.opcom_inverter_device") ~ "_battery_soc") | float(0) }}
+    --soc {{ states(states("sensor.opcom_entity_battery_soc")) | float(0) }}
     --capacity-ah {{ states("input_number.opcom_battery_capacity_ah") | float(1000) }}
-    --voltage {{ states("sensor." ~ states("input_select.opcom_inverter_device") ~ "_battery_voltage") | float(48) }}
+    --voltage {{ states(states("sensor.opcom_entity_battery_voltage")) | float(48) }}
     --auto-discharge {{ states("input_boolean.opcom_auto_discharge") }}
     --min-soc {{ states("input_number.opcom_battery_min_soc") | float(20) }}
     --max-discharge-a {{ states("input_number.opcom_battery_max_discharge_a") | float(200) }}
@@ -141,11 +141,10 @@ template:
         unique_id: opcom_is_discharging
         state: >-
           {% set inv = states('input_select.opcom_inverter_type') %}
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set sw_e = 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' %}
-          {% set st_e = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_start_slot_1' %}
-          {% set en_e = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_end_slot_1' %}
-          {% set ok = inv == 'Solis'
+          {% set sw_e = states('sensor.opcom_entity_discharge_switch') %}
+          {% set st_e = states('sensor.opcom_entity_discharge_start') %}
+          {% set en_e = states('sensor.opcom_entity_discharge_end') %}
+          {% set ok = inv in ['Solis','Deye']
                       and states(sw_e) not in ['unknown','unavailable']
                       and states(st_e) not in ['unknown','unavailable']
                       and states(en_e) not in ['unknown','unavailable'] %}
@@ -164,11 +163,10 @@ template:
         unique_id: opcom_is_charging
         state: >-
           {% set inv = states('input_select.opcom_inverter_type') %}
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set sw_e = 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' %}
-          {% set st_e = 'time.'   ~ dev ~ '_grid_time_of_use_charge_start_slot_1' %}
-          {% set en_e = 'time.'   ~ dev ~ '_grid_time_of_use_charge_end_slot_1' %}
-          {% set ok = inv == 'Solis'
+          {% set sw_e = states('sensor.opcom_entity_charge_switch') %}
+          {% set st_e = states('sensor.opcom_entity_charge_start') %}
+          {% set en_e = states('sensor.opcom_entity_charge_end') %}
+          {% set ok = inv in ['Solis','Deye']
                       and states(sw_e) not in ['unknown','unavailable']
                       and states(st_e) not in ['unknown','unavailable']
                       and states(en_e) not in ['unknown','unavailable'] %}
@@ -271,30 +269,31 @@ script:
         target:
           entity_id: input_boolean.opcom_discharge_apply_wrote
       # ---------- Inverter + dynamic-entity gate ----------
-      # Compose all 5 slot-1 discharge entity ids from input_select.opcom_inverter_device.
-      # If any composed entity is unknown/unavailable (or inverter is not Solis),
-      # write_ok becomes false -> no writes.
+      # All 5 slot-1 discharge entity ids are resolved by the global registry
+      # (opcom_inverter_entities.yaml) based on input_select.opcom_inverter_type
+      # and input_select.opcom_inverter_device. If any resolved entity is
+      # unknown/unavailable (or no inverter is selected), write_ok becomes
+      # false -> no writes.
       - variables:
           inv: "{{ states('input_select.opcom_inverter_type') }}"
-          dev: "{{ states('input_select.opcom_inverter_device') }}"
-          sw_e: "{{ 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' }}"
-          st_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_discharge_start_slot_1' }}"
-          en_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_discharge_end_slot_1' }}"
-          cu_e: "{{ 'number.' ~ dev ~ '_grid_time_of_use_discharge_battery_current_slot_1' }}"
-          sc_e: "{{ 'number.' ~ dev ~ '_grid_time_of_use_discharge_cut_off_soc_slot_1' }}"
+          sw_e: "{{ states('sensor.opcom_entity_discharge_switch') }}"
+          st_e: "{{ states('sensor.opcom_entity_discharge_start') }}"
+          en_e: "{{ states('sensor.opcom_entity_discharge_end') }}"
+          cu_e: "{{ states('sensor.opcom_entity_discharge_current') }}"
+          sc_e: "{{ states('sensor.opcom_entity_discharge_cutoff') }}"
           entities_ok: >-
             {{ states(sw_e) not in ['unknown','unavailable']
                and states(st_e) not in ['unknown','unavailable']
                and states(en_e) not in ['unknown','unavailable']
                and states(cu_e) not in ['unknown','unavailable']
                and states(sc_e) not in ['unknown','unavailable'] }}
-          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+          write_ok: "{{ inv in ['Solis','Deye'] and entities_ok }}"
       # If writes are not allowed, exit silently (calc already ran; no hardware action).
       - if:
           - condition: template
             value_template: "{{ not write_ok }}"
         then:
-          - stop: "Inverter not Solis or discharge entities not available - skipping writes"
+          - stop: "No inverter selected or discharge entities not available - skipping writes"
       # ---------- End gate; from here on we KNOW it's Solis + valid entities ----------
       # Pick the FIRST window in the queue (earliest start-time).
       # The optimizer already excludes completed intervals, so periods[0] is
@@ -398,24 +397,23 @@ script:
       # ---------- Inverter + dynamic-entity gate (mirror of discharge) ----------
       - variables:
           inv: "{{ states('input_select.opcom_inverter_type') }}"
-          dev: "{{ states('input_select.opcom_inverter_device') }}"
-          sw_e: "{{ 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' }}"
-          st_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_charge_start_slot_1' }}"
-          en_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_charge_end_slot_1' }}"
-          cu_e: "{{ 'number.' ~ dev ~ '_grid_time_of_use_charge_battery_current_slot_1' }}"
-          sc_e: "{{ 'number.' ~ dev ~ '_grid_time_of_use_charge_cut_off_soc_slot_1' }}"
+          sw_e: "{{ states('sensor.opcom_entity_charge_switch') }}"
+          st_e: "{{ states('sensor.opcom_entity_charge_start') }}"
+          en_e: "{{ states('sensor.opcom_entity_charge_end') }}"
+          cu_e: "{{ states('sensor.opcom_entity_charge_current') }}"
+          sc_e: "{{ states('sensor.opcom_entity_charge_cutoff') }}"
           entities_ok: >-
             {{ states(sw_e) not in ['unknown','unavailable']
                and states(st_e) not in ['unknown','unavailable']
                and states(en_e) not in ['unknown','unavailable']
                and states(cu_e) not in ['unknown','unavailable']
                and states(sc_e) not in ['unknown','unavailable'] }}
-          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+          write_ok: "{{ inv in ['Solis','Deye'] and entities_ok }}"
       - if:
           - condition: template
             value_template: "{{ not write_ok }}"
         then:
-          - stop: "Inverter not Solis or charge entities not available - skipping writes"
+          - stop: "No inverter selected or charge entities not available - skipping writes"
       # ---------- End gate ----------
       # Pick the FIRST window in the queue (same logic as discharge above).
       - variables:
@@ -509,20 +507,19 @@ script:
     sequence:
       - variables:
           inv: "{{ states('input_select.opcom_inverter_type') }}"
-          dev: "{{ states('input_select.opcom_inverter_device') }}"
-          sw_e: "{{ 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' }}"
-          st_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_discharge_start_slot_1' }}"
-          en_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_discharge_end_slot_1' }}"
+          sw_e: "{{ states('sensor.opcom_entity_discharge_switch') }}"
+          st_e: "{{ states('sensor.opcom_entity_discharge_start') }}"
+          en_e: "{{ states('sensor.opcom_entity_discharge_end') }}"
           entities_ok: >-
             {{ states(sw_e) not in ['unknown','unavailable']
                and states(st_e) not in ['unknown','unavailable']
                and states(en_e) not in ['unknown','unavailable'] }}
-          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+          write_ok: "{{ inv in ['Solis','Deye'] and entities_ok }}"
       - if:
           - condition: template
             value_template: "{{ not write_ok }}"
         then:
-          - stop: "Inverter not Solis or discharge slot-1 entities not available - skipping wipe"
+          - stop: "No inverter selected or discharge slot-1 entities not available - skipping wipe"
       - service: switch.turn_off
         target:
           entity_id: "{{ sw_e }}"
@@ -545,20 +542,19 @@ script:
     sequence:
       - variables:
           inv: "{{ states('input_select.opcom_inverter_type') }}"
-          dev: "{{ states('input_select.opcom_inverter_device') }}"
-          sw_e: "{{ 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' }}"
-          st_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_charge_start_slot_1' }}"
-          en_e: "{{ 'time.'   ~ dev ~ '_grid_time_of_use_charge_end_slot_1' }}"
+          sw_e: "{{ states('sensor.opcom_entity_charge_switch') }}"
+          st_e: "{{ states('sensor.opcom_entity_charge_start') }}"
+          en_e: "{{ states('sensor.opcom_entity_charge_end') }}"
           entities_ok: >-
             {{ states(sw_e) not in ['unknown','unavailable']
                and states(st_e) not in ['unknown','unavailable']
                and states(en_e) not in ['unknown','unavailable'] }}
-          write_ok: "{{ inv == 'Solis' and entities_ok }}"
+          write_ok: "{{ inv in ['Solis','Deye'] and entities_ok }}"
       - if:
           - condition: template
             value_template: "{{ not write_ok }}"
         then:
-          - stop: "Inverter not Solis or charge slot-1 entities not available - skipping wipe"
+          - stop: "No inverter selected or charge slot-1 entities not available - skipping wipe"
       - service: switch.turn_off
         target:
           entity_id: "{{ sw_e }}"
@@ -763,17 +759,15 @@ automation:
     trigger:
       - platform: template
         value_template: >-
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set soc = states('sensor.' ~ dev ~ '_battery_soc') | float(-1) %}
+          {% set soc = states(states('sensor.opcom_entity_battery_soc')) | float(-1) %}
           {% set min_soc = states('input_number.opcom_battery_min_soc') | float(0) %}
           {{ soc >= 0 and soc < min_soc }}
     condition:
       - condition: state
         entity_id: input_boolean.opcom_auto_discharge
         state: "on"
-      - condition: state
-        entity_id: input_select.opcom_inverter_type
-        state: "Solis"
+      - condition: template
+        value_template: "{{ states('input_select.opcom_inverter_type') in ['Solis','Deye'] }}"
     action:
       - service: script.opcom_wipe_discharge_slot1
       - if:
@@ -785,7 +779,7 @@ automation:
             data:
               title: "OPCOM - SAFETY: Discharge Stopped"
               message: >-
-                SoC {{ states('sensor.' ~ states('input_select.opcom_inverter_device') ~ '_battery_soc') }}%
+                SoC {{ states(states('sensor.opcom_entity_battery_soc')) }}%
                 reached min threshold. Discharge disabled.
 
   # ---- Safety: charge SoC cutoff --------------------------------------------
@@ -794,17 +788,15 @@ automation:
     trigger:
       - platform: template
         value_template: >-
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set soc = states('sensor.' ~ dev ~ '_battery_soc') | float(-1) %}
+          {% set soc = states(states('sensor.opcom_entity_battery_soc')) | float(-1) %}
           {% set target = states('input_number.opcom_charge_target_soc') | float(100) %}
           {{ soc >= 0 and soc > target }}
     condition:
       - condition: state
         entity_id: input_boolean.opcom_auto_charge
         state: "on"
-      - condition: state
-        entity_id: input_select.opcom_inverter_type
-        state: "Solis"
+      - condition: template
+        value_template: "{{ states('input_select.opcom_inverter_type') in ['Solis','Deye'] }}"
     action:
       - service: script.opcom_wipe_charge_slot1
       - if:
@@ -816,7 +808,7 @@ automation:
             data:
               title: "OPCOM - SAFETY: Charge Stopped"
               message: >-
-                SoC {{ states('sensor.' ~ states('input_select.opcom_inverter_device') ~ '_battery_soc') }}%
+                SoC {{ states(states('sensor.opcom_entity_battery_soc')) }}%
                 reached target. Charge disabled.
 
   # ---- Update slot 1 cut-off SoC when min_soc slider changes -----------------
@@ -831,17 +823,15 @@ automation:
       - condition: state
         entity_id: input_boolean.opcom_auto_discharge
         state: "on"
-      - condition: state
-        entity_id: input_select.opcom_inverter_type
-        state: "Solis"
+      - condition: template
+        value_template: "{{ states('input_select.opcom_inverter_type') in ['Solis','Deye'] }}"
       - condition: template
         value_template: >-
-          {% set dev = states('input_select.opcom_inverter_device') %}
-          {% set e = 'number.' ~ dev ~ '_grid_time_of_use_discharge_cut_off_soc_slot_1' %}
+          {% set e = states('sensor.opcom_entity_discharge_cutoff') %}
           {{ states(e) not in ['unknown','unavailable'] }}
     action:
       - service: number.set_value
         target:
-          entity_id: "{{ 'number.' ~ states('input_select.opcom_inverter_device') ~ '_grid_time_of_use_discharge_cut_off_soc_slot_1' }}"
+          entity_id: "{{ states('sensor.opcom_entity_discharge_cutoff') }}"
         data:
           value: "{{ states('input_number.opcom_battery_min_soc') | float(20) }}"

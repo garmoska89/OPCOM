@@ -942,11 +942,56 @@ views:
             state_not: None
         card:
           type: custom:config-template-card
+          # All slot-1 entity ids are read from the global registry
+          # (sensor.opcom_entity_*). The registry file (opcom_inverter_entities.yaml)
+          # is the single source of truth for brand/device-specific naming;
+          # this card just pulls the resolved strings.
+          #
+          # The `entities:` list below drives when the card RE-RENDERS. It
+          # must include BOTH the registry sensors (so the card re-renders
+          # when brand/device changes) AND the resolved inverter entities
+          # (so the card re-renders when the inverter writes new slot-1
+          # values). Without the resolved ones, the card would show stale
+          # 00:00 values until a full dashboard reload.
+          #
+          # We can't list the resolved inverter entity ids directly (they
+          # depend on brand/device), so we extract them from the registry
+          # sensors' states at config-template-card evaluation time.
           entities:
-            - input_select.opcom_inverter_device
-            - input_select.opcom_inverter_type
+            # Reactivity on registry (brand/device change)
+            - sensor.opcom_entity_discharge_switch
+            - sensor.opcom_entity_discharge_start
+            - sensor.opcom_entity_discharge_end
+            - sensor.opcom_entity_discharge_current
+            - sensor.opcom_entity_discharge_cutoff
+            - sensor.opcom_entity_charge_switch
+            - sensor.opcom_entity_charge_start
+            - sensor.opcom_entity_charge_end
+            - sensor.opcom_entity_charge_current
+            - sensor.opcom_entity_charge_cutoff
+            # Reactivity on inverter writes (slot-1 updates) -- resolved via
+            # JS template so changing brand/device still works.
+            - ${(states['sensor.opcom_entity_discharge_switch']   || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_discharge_start']    || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_discharge_end']      || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_discharge_current']  || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_discharge_cutoff']   || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_charge_switch']      || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_charge_start']       || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_charge_end']         || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_charge_current']     || {}).state || 'none'}
+            - ${(states['sensor.opcom_entity_charge_cutoff']      || {}).state || 'none'}
           variables:
-            d: states['input_select.opcom_inverter_device'].state || 'none'
+            d_sw: (states['sensor.opcom_entity_discharge_switch'] || {}).state || 'unavailable_entity'
+            d_st: (states['sensor.opcom_entity_discharge_start']  || {}).state || 'unavailable_entity'
+            d_en: (states['sensor.opcom_entity_discharge_end']    || {}).state || 'unavailable_entity'
+            d_cu: (states['sensor.opcom_entity_discharge_current']|| {}).state || 'unavailable_entity'
+            d_sc: (states['sensor.opcom_entity_discharge_cutoff'] || {}).state || 'unavailable_entity'
+            c_sw: (states['sensor.opcom_entity_charge_switch']    || {}).state || 'unavailable_entity'
+            c_st: (states['sensor.opcom_entity_charge_start']     || {}).state || 'unavailable_entity'
+            c_en: (states['sensor.opcom_entity_charge_end']       || {}).state || 'unavailable_entity'
+            c_cu: (states['sensor.opcom_entity_charge_current']   || {}).state || 'unavailable_entity'
+            c_sc: (states['sensor.opcom_entity_charge_cutoff']    || {}).state || 'unavailable_entity'
           card:
             type: entities
             title: Slots
@@ -973,44 +1018,34 @@ views:
                   }
             entities:
               - type: custom:multiple-entity-row
-                entity: ${'switch.' + d + '_grid_time_of_use_discharge_period_1'}
+                entity: ${d_sw}
                 name: Discharge
                 show_state: false
                 toggle: true
                 icon: mdi:battery-arrow-up
                 entities:
-                  - entity: >-
-                      ${'number.' + d +
-                      '_grid_time_of_use_discharge_battery_current_slot_1'}
+                  - entity: ${d_cu}
                     name: A
-                  - entity: >-
-                      ${'number.' + d +
-                      '_grid_time_of_use_discharge_cut_off_soc_slot_1'}
+                  - entity: ${d_sc}
                     name: SoC
-                  - entity: >-
-                      ${'time.' + d +
-                      '_grid_time_of_use_discharge_start_slot_1'}
+                  - entity: ${d_st}
                     name: Start
-                  - entity: ${'time.' + d + '_grid_time_of_use_discharge_end_slot_1'}
+                  - entity: ${d_en}
                     name: End
               - type: custom:multiple-entity-row
-                entity: ${'switch.' + d + '_grid_time_of_use_charging_period_1'}
+                entity: ${c_sw}
                 name: Charge
                 show_state: false
                 toggle: true
                 icon: mdi:battery-arrow-down
                 entities:
-                  - entity: >-
-                      ${'number.' + d +
-                      '_grid_time_of_use_charge_battery_current_slot_1'}
+                  - entity: ${c_cu}
                     name: A
-                  - entity: >-
-                      ${'number.' + d +
-                      '_grid_time_of_use_charge_cut_off_soc_slot_1'}
+                  - entity: ${c_sc}
                     name: SoC
-                  - entity: ${'time.' + d + '_grid_time_of_use_charge_start_slot_1'}
+                  - entity: ${c_st}
                     name: Start
-                  - entity: ${'time.' + d + '_grid_time_of_use_charge_end_slot_1'}
+                  - entity: ${c_en}
                     name: End
       - type: logbook
         title: Action Log (live, most recent first)

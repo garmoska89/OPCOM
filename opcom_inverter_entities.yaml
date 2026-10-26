@@ -1,0 +1,134 @@
+# =============================================================================
+# Copyright (c) 2026 Serghei Plamadeala. All rights reserved. Contact: +40 757 294 327
+# =============================================================================
+# OPCOM Inverter Entity Registry
+# =============================================================================
+#
+# Global name registry for all inverter-sourced Home Assistant entities OPCOM
+# needs to read or write. Decouples brand-specific entity naming from the
+# rest of the project.
+#
+# How it works:
+#
+#   1. The user picks a brand in input_select.opcom_inverter_type (None /
+#      Solis / Deye) and a device prefix in input_select.opcom_inverter_device
+#      (e.g. "solis_s6_eh3p_master", "solis_s6_eh3p_slave").
+#
+#   2. The template sensors in this file compute the RESOLVED entity_id
+#      string for each role (battery_soc, discharge_switch, charge_start, ...).
+#      Only ONE place -- this file -- knows which suffix convention each brand
+#      uses.
+#
+#   3. Everywhere else in the project, consumers just read these registry
+#      sensors to get the real entity id, then use that id in states() /
+#      service calls. No brand-switch logic anywhere else.
+#
+# Example from a consumer (e.g. opcom_battery_schedule.yaml):
+#
+#     {% set sw_e = states('sensor.opcom_entity_discharge_switch') %}
+#     {{ states(sw_e) }}        # -> live state of the real inverter switch
+#
+# Fallback behaviour:
+#
+#   - brand = "None" / unknown -> template sensors render the literal string
+#                                 "unavailable_entity". Consumers' write_ok
+#                                 gate rejects this safely.
+#   - brand = "Deye"           -> currently CLONED from Solis naming
+#                                 (placeholder). Flagged with "TODO: refresh
+#                                 for real Deye" -- edit ONLY this file once
+#                                 real Deye hardware is available.
+#   - device not yet set       -> if device is "none", the composed entity id
+#                                 (e.g. "sensor.none_battery_soc") simply
+#                                 won't exist in HA -- rejected by write_ok.
+#
+# IMPORTANT -- whitespace control:
+#   All templates use whitespace-controlled Jinja ({%- -%}) and a single-line
+#   state expression so the resulting sensor state has NO leading / trailing
+#   whitespace. HA passes the state verbatim to multiple-entity-row and other
+#   consumers, which require clean entity_id strings.
+#
+# HA location: /config/packages/opcom/opcom_inverter_entities.yaml
+# =============================================================================
+
+template:
+  - sensor:
+      # =======================================================================
+      # BATTERY / INVERTER TELEMETRY (read-only sensors)
+      # =======================================================================
+      - name: "OPCOM Entity Battery SoC"
+        unique_id: opcom_entity_battery_soc
+        icon: mdi:battery
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}sensor.{{ d }}_battery_soc{% elif b == 'Deye' %}sensor.{{ d }}_battery_soc{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Battery Voltage"
+        unique_id: opcom_entity_battery_voltage
+        icon: mdi:flash
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}sensor.{{ d }}_battery_voltage{% elif b == 'Deye' %}sensor.{{ d }}_battery_voltage{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Grid Power Net"
+        unique_id: opcom_entity_grid_power_net
+        icon: mdi:transmission-tower
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}sensor.{{ d }}_grid_power_net{% elif b == 'Deye' %}sensor.{{ d }}_grid_power_net{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Serial Number"
+        unique_id: opcom_entity_serial_number
+        icon: mdi:barcode
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}sensor.{{ d }}_serial_number{% elif b == 'Deye' %}sensor.{{ d }}_serial_number{% else %}unavailable_entity{% endif %}"
+
+      # =======================================================================
+      # TOU SLOT-1 DISCHARGE REGISTERS (writable + readback)
+      # Solis today. Deye = Solis-clone placeholder (TODO).
+      # =======================================================================
+      - name: "OPCOM Entity Discharge Switch"
+        unique_id: opcom_entity_discharge_switch
+        icon: mdi:electric-switch
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}switch.{{ d }}_grid_time_of_use_discharge_period_1{% elif b == 'Deye' %}switch.{{ d }}_grid_time_of_use_discharge_period_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Discharge Start"
+        unique_id: opcom_entity_discharge_start
+        icon: mdi:clock-start
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}time.{{ d }}_grid_time_of_use_discharge_start_slot_1{% elif b == 'Deye' %}time.{{ d }}_grid_time_of_use_discharge_start_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Discharge End"
+        unique_id: opcom_entity_discharge_end
+        icon: mdi:clock-end
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}time.{{ d }}_grid_time_of_use_discharge_end_slot_1{% elif b == 'Deye' %}time.{{ d }}_grid_time_of_use_discharge_end_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Discharge Current"
+        unique_id: opcom_entity_discharge_current
+        icon: mdi:current-dc
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}number.{{ d }}_grid_time_of_use_discharge_battery_current_slot_1{% elif b == 'Deye' %}number.{{ d }}_grid_time_of_use_discharge_battery_current_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Discharge Cutoff"
+        unique_id: opcom_entity_discharge_cutoff
+        icon: mdi:battery-arrow-down
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}number.{{ d }}_grid_time_of_use_discharge_cut_off_soc_slot_1{% elif b == 'Deye' %}number.{{ d }}_grid_time_of_use_discharge_cut_off_soc_slot_1{% else %}unavailable_entity{% endif %}"
+
+      # =======================================================================
+      # TOU SLOT-1 CHARGE REGISTERS (writable + readback)
+      # Solis today. Deye = Solis-clone placeholder (TODO).
+      # =======================================================================
+      - name: "OPCOM Entity Charge Switch"
+        unique_id: opcom_entity_charge_switch
+        icon: mdi:electric-switch
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}switch.{{ d }}_grid_time_of_use_charging_period_1{% elif b == 'Deye' %}switch.{{ d }}_grid_time_of_use_charging_period_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Charge Start"
+        unique_id: opcom_entity_charge_start
+        icon: mdi:clock-start
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}time.{{ d }}_grid_time_of_use_charge_start_slot_1{% elif b == 'Deye' %}time.{{ d }}_grid_time_of_use_charge_start_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Charge End"
+        unique_id: opcom_entity_charge_end
+        icon: mdi:clock-end
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}time.{{ d }}_grid_time_of_use_charge_end_slot_1{% elif b == 'Deye' %}time.{{ d }}_grid_time_of_use_charge_end_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Charge Current"
+        unique_id: opcom_entity_charge_current
+        icon: mdi:current-ac
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}number.{{ d }}_grid_time_of_use_charge_battery_current_slot_1{% elif b == 'Deye' %}number.{{ d }}_grid_time_of_use_charge_battery_current_slot_1{% else %}unavailable_entity{% endif %}"
+
+      - name: "OPCOM Entity Charge Cutoff"
+        unique_id: opcom_entity_charge_cutoff
+        icon: mdi:battery-arrow-up
+        state: "{% set b = states('input_select.opcom_inverter_type') %}{% set d = states('input_select.opcom_inverter_device') %}{% if b == 'Solis' %}number.{{ d }}_grid_time_of_use_charge_cut_off_soc_slot_1{% elif b == 'Deye' %}number.{{ d }}_grid_time_of_use_charge_cut_off_soc_slot_1{% else %}unavailable_entity{% endif %}"

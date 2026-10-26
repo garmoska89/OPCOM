@@ -65,10 +65,45 @@ The entire pipeline is **brand- and device-agnostic**. Only two helpers drive it
   which scans HA state for `sensor.<prefix>_battery_soc` entities matching the
   selected brand.
 
-All inverter entity ids (TOU switches, slot-1 time/number entities, battery SoC,
-battery voltage, grid power net, serial number) are **composed on the fly** from
-`input_select.opcom_inverter_device` + known suffixes. Picking `master` vs `slave`
-automatically retargets writes AND reads. No per-field helpers are stored.
+### Entity Registry pattern
+
+All brand-specific entity naming lives in **one file** —
+`opcom_inverter_entities.yaml`. It defines ~14 template sensors
+(`sensor.opcom_entity_*`) that each resolve to the real inverter entity_id for
+the currently-selected brand+device:
+
+| Registry sensor | Resolves to (Solis example) |
+|---|---|
+| `sensor.opcom_entity_battery_soc` | `sensor.solis_s6_eh3p_master_battery_soc` |
+| `sensor.opcom_entity_battery_voltage` | `sensor.solis_s6_eh3p_master_battery_voltage` |
+| `sensor.opcom_entity_grid_power_net` | `sensor.solis_s6_eh3p_master_grid_power_net` |
+| `sensor.opcom_entity_serial_number` | `sensor.solis_s6_eh3p_master_serial_number` |
+| `sensor.opcom_entity_discharge_switch` | `switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1` |
+| `sensor.opcom_entity_discharge_start` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1` |
+| `sensor.opcom_entity_discharge_end` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1` |
+| `sensor.opcom_entity_discharge_current` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1` |
+| `sensor.opcom_entity_discharge_cutoff` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1` |
+| `sensor.opcom_entity_charge_switch` | `switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1` |
+| `sensor.opcom_entity_charge_start` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1` |
+| `sensor.opcom_entity_charge_end` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1` |
+| `sensor.opcom_entity_charge_current` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1` |
+| `sensor.opcom_entity_charge_cutoff` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1` |
+
+**Consumers** (apply/wipe scripts, template sensors, dashboards) read the
+registry sensors and use the returned string as an entity_id:
+
+```jinja
+{% set sw = states('sensor.opcom_entity_discharge_switch') %}
+{{ states(sw) }}   # live state of the real inverter switch
+```
+
+**To support a new brand** (or fix Deye naming once hardware is available):
+edit only `opcom_inverter_entities.yaml`. The Deye block today is a clone of
+Solis naming, flagged with `TODO` comments. Every consumer picks up the new
+naming automatically — zero other edits needed.
+
+Visible in HA Developer Tools → States as `sensor.opcom_entity_*` — great
+for debugging ("what entity_id is OPCOM targeting right now?").
 
 ## Architecture
 
@@ -277,6 +312,7 @@ in the Helpers UI or via the Configuration dashboard card.
 | `opcom_raw.yaml` | Fetches OPCOM RSS prices via curl + sed. Recorder exclude for large-attribute sensors (`opcom_raw_data`, `opcom_prices`, `opcom_schedule`). Smart-poll: pauses once tomorrow is latched; resumes at next midnight rotation. |
 | `opcom_prices.yaml` | Today/tomorrow price latching. Derived sensors: current price (MWh/kWh), average, min, max, tomorrow min/max, tomorrow available. Updates every 15 min via time_pattern trigger. |
 | `opcom_battery_config.yaml` | All configurable input helpers: battery capacity (5-2000 Ah), min SoC (= stop + planning floor), max discharge current, min discharge price (box mode), charge target SoC, max charge current, max charge price (box mode), recalc interval, fetch interval, auto discharge toggle, auto charge toggle, notifications toggle, cycle start time, telemetry opt-out, inverter type + device selectors. All persist across restarts (no `initial:` except telemetry). |
+| `opcom_inverter_entities.yaml` | **Entity registry.** ~14 template sensors (`sensor.opcom_entity_*`) that resolve each inverter-sourced entity id for the currently selected brand+device. Single source of truth for brand/device-specific naming. Edit ONLY this file when adding a new brand or correcting Deye naming. All other files read from it. |
 | `opcom_battery_schedule.yaml` | Shell commands (write input + run optimizer), schedule sensor, is-discharging/is-charging template sensors (composed from `input_select.opcom_inverter_device`), apply-discharge/apply-charge scripts (slot 1 only, skip-if-unchanged, active-window preservation), wipe-{discharge,charge}-slot1 scripts, recalculate script, dynamic recalculation automation (time_pattern /5), disable-on-toggle-off automations (wipe slot 1), safety SoC cutoff automations (template-triggered, composed sensor id), update cut-off SoC on min-SoC-change automation. |
 | `opcom_battery_tracking.yaml` | Grid export/import power template sensors (W, composed from `{dev}_grid_power_net`), Riemann sum integration sensors (kWh), daily utility meters (export/import, reset at midnight), revenue/cost/profit template sensors (lei). |
 | `opcom_debug.yaml` | Install id, public geo, slot summary sensors (composed), command_line fetch sensor, telemetry POST (anonymous), logbook include list, dashboard support sensors. |
@@ -372,49 +408,64 @@ Removed in the 2026-11 refactor: `opcom_battery_start_soc`,
 `opcom_discharge_switch_entity`, `opcom_charge_switch_entity` (and 8 related
 `*_entity` helpers).
 
-## Inverter Entities (composed on-the-fly)
+## Inverter Entities (resolved via registry)
 
-The system reads and writes inverter entities whose ids are **composed** from
-`input_select.opcom_inverter_device` + known suffixes. Selecting a different
-device (e.g. `master` vs `slave`) retargets the entire pipeline automatically.
+The system reads and writes inverter entities whose ids are **resolved by the
+entity registry** (`opcom_inverter_entities.yaml`). Each `sensor.opcom_entity_*`
+template sensor contains an if/else per brand (today: Solis + Deye-as-Solis-clone)
+and returns the correct entity_id string for the current selection.
+
+**One file, one brand switch, zero per-call-site composition.**
 
 ### Slot 1 write registers (per the single-slot queue model)
 
-Shown for `{dev} = solis_s6_eh3p_master`. Replace `{dev}` with your selected
-device prefix for other inverters.
+Shown for `brand=Solis, device=solis_s6_eh3p_master`. Change the brand/device
+pickers and the registry retargets automatically.
 
 **Discharge:**
 
-| Composed id | Resolved example | Type | Usage |
+| Registry sensor | Resolves to (Solis example) | Type | Usage |
 |---|---|---|---|
-| `switch.{dev}_grid_time_of_use_discharge_period_1` | `switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1` | switch | Enable/disable slot 1 |
-| `time.{dev}_grid_time_of_use_discharge_start_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1` | time | Period start |
-| `time.{dev}_grid_time_of_use_discharge_end_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1` | time | Period end |
-| `number.{dev}_grid_time_of_use_discharge_battery_current_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1` | number | Discharge current (A) |
-| `number.{dev}_grid_time_of_use_discharge_cut_off_soc_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1` | number | Stop discharge SoC (%) |
+| `sensor.opcom_entity_discharge_switch` | `switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1` | switch | Enable/disable slot 1 |
+| `sensor.opcom_entity_discharge_start` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1` | time | Period start |
+| `sensor.opcom_entity_discharge_end` | `time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1` | time | Period end |
+| `sensor.opcom_entity_discharge_current` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_battery_current_slot_1` | number | Discharge current (A) |
+| `sensor.opcom_entity_discharge_cutoff` | `number.solis_s6_eh3p_master_grid_time_of_use_discharge_cut_off_soc_slot_1` | number | Stop discharge SoC (%) |
 
 **Charge:**
 
-| Composed id | Resolved example | Type | Usage |
+| Registry sensor | Resolves to (Solis example) | Type | Usage |
 |---|---|---|---|
-| `switch.{dev}_grid_time_of_use_charging_period_1` | `switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1` | switch | Enable/disable slot 1 |
-| `time.{dev}_grid_time_of_use_charge_start_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1` | time | Period start |
-| `time.{dev}_grid_time_of_use_charge_end_slot_1` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1` | time | Period end |
-| `number.{dev}_grid_time_of_use_charge_battery_current_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1` | number | Charge current (A) |
-| `number.{dev}_grid_time_of_use_charge_cut_off_soc_slot_1` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1` | number | Stop charge SoC (%) |
+| `sensor.opcom_entity_charge_switch` | `switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1` | switch | Enable/disable slot 1 |
+| `sensor.opcom_entity_charge_start` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1` | time | Period start |
+| `sensor.opcom_entity_charge_end` | `time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1` | time | Period end |
+| `sensor.opcom_entity_charge_current` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_battery_current_slot_1` | number | Charge current (A) |
+| `sensor.opcom_entity_charge_cutoff` | `number.solis_s6_eh3p_master_grid_time_of_use_charge_cut_off_soc_slot_1` | number | Stop charge SoC (%) |
 
 Slots 2-6 are **not touched** by OPCOM (not read, not written). They are
 expected to stay empty from factory. The slot-2-to-6 "ensure empty" scripts
 were removed in the 2026-11 refactor.
 
-### Read-only sensors (also composed from `{dev}`)
+### Read-only sensors (also via registry)
 
-| Composed id | Resolved example | Usage |
+| Registry sensor | Resolves to (Solis example) | Usage |
 |---|---|---|
-| `sensor.{dev}_battery_soc` | `sensor.solis_s6_eh3p_master_battery_soc` | Current battery SoC (%). Fed to optimizer `--soc` arg + safety cutoff triggers. |
-| `sensor.{dev}_battery_voltage` | `sensor.solis_s6_eh3p_master_battery_voltage` | Current battery voltage (V). Used for live-voltage energy calcs. |
-| `sensor.{dev}_grid_power_net` | `sensor.solis_s6_eh3p_master_grid_power_net` | Grid power (W). Negative = exporting, positive = importing. Feeds `opcom_grid_export_power` / `opcom_grid_import_power`. |
-| `sensor.{dev}_serial_number` | `sensor.solis_s6_eh3p_master_serial_number` | Device serial number. Included in telemetry payload. |
+| `sensor.opcom_entity_battery_soc` | `sensor.solis_s6_eh3p_master_battery_soc` | Current battery SoC (%). Fed to optimizer `--soc` arg + safety cutoff triggers. |
+| `sensor.opcom_entity_battery_voltage` | `sensor.solis_s6_eh3p_master_battery_voltage` | Current battery voltage (V). Used for live-voltage energy calcs. |
+| `sensor.opcom_entity_grid_power_net` | `sensor.solis_s6_eh3p_master_grid_power_net` | Grid power (W). Negative = exporting, positive = importing. Feeds `opcom_grid_export_power` / `opcom_grid_import_power`. |
+| `sensor.opcom_entity_serial_number` | `sensor.solis_s6_eh3p_master_serial_number` | Device serial number. Included in telemetry payload. |
+
+### Adding a new brand or fixing Deye naming
+
+1. Open `opcom_inverter_entities.yaml`
+2. Find the brand's `elif brand == 'Deye'` block in each sensor (or add a new
+   `elif brand == 'NewBrand'` block)
+3. Replace the Solis-clone suffixes with the real naming (remove the `TODO`
+   comment)
+4. Reload HA config
+
+Every consumer (scripts, template sensors, dashboards) picks up the new
+naming automatically. Zero other file edits.
 
 ### Separate subsystem: `opcom_gross_money_*`
 
@@ -677,10 +728,15 @@ Add four cards (each as a separate card via Show code editor):
     opcom_prices.yaml               # Price latching + derived sensors
     opcom_battery_config.yaml       # All input helpers + inverter type/device
                                     # selectors + device scan automation
+    opcom_inverter_entities.yaml    # Entity registry (~14 template sensors)
+                                    # resolving inverter entity ids per brand
+                                    # (Solis + Deye TODO). Single source of
+                                    # truth for brand/device-specific naming.
     opcom_battery_schedule.yaml     # Shell commands, template sensors,
-                                    # apply/wipe scripts (slot 1 only, composed
-                                    # entity ids), dynamic recalc automation,
-                                    # safety cutoffs (template-triggered)
+                                    # apply/wipe scripts (slot 1 only, read
+                                    # entity ids from the registry), dynamic
+                                    # recalc automation, safety cutoffs
+                                    # (template-triggered)
     opcom_battery_tracking.yaml     # Energy tracking + daily meters + profit
                                     # (composed grid_power_net from {dev})
     opcom_debug.yaml                # Telemetry, slot summaries, logbook,
