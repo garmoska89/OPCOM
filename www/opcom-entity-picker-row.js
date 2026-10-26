@@ -16,19 +16,11 @@
  *       brand_filter: true              # optional (default: true) -- limit
  *                                       # entity list to the brand currently
  *                                       # selected in input_select.opcom_inverter_type
- *                                       # (Solis -> solis_* and the shared
- *                                       # grid_time_of_use_* switches).
+ *                                       # (Solis -> solis_* / Deye -> deye_*).
  *                                       # Set to false to show ALL entities
  *                                       # regardless of inverter type.
- *       filter_pattern: "^switch\\.grid_time_of_use_"
- *                                       # optional -- any entity_id regex.
- *                                       # When set, OVERRIDES brand_filter
- *                                       # with this specific regex. Useful
- *                                       # for TOU switch pickers that must
- *                                       # ALWAYS show only grid_time_of_use_*
- *                                       # entities regardless of brand.
  *
- * The selected entity_id (e.g. "switch.foo_bar") is written to the input_text
+ * The selected entity_id (e.g. "sensor.foo_bar") is written to the input_text
  * helper via the `input_text.set_value` service.
  *
  * File location on HA host : /config/www/opcom/opcom-entity-picker-row.js
@@ -48,10 +40,6 @@ const BRAND_PATTERNS = {
   Solis: [
     // Any entity whose id (after the domain dot) starts with "solis"
     /^[a-z_]+\.solis[a-z0-9_]*$/i,
-    // Solis integration's shared/global switches that have NO brand prefix:
-    // switch.grid_time_of_use_discharge_period_1_2
-    // switch.grid_time_of_use_charging_period_1
-    /^switch\.grid_time_of_use_[a-z0-9_]+$/i,
   ],
   Deye: [
     // Deye integrations tend to prefix entities with "deye"
@@ -175,35 +163,15 @@ class OpcomEntityPickerRow extends (LitElement || HTMLElement) {
   }
 
   // Build an entityFilter closure. Precedence:
-  //   1. If `filter_pattern` config is set -> use it as a single regex.
-  //      (Overrides brand filter -- used for TOU switch pickers that must
-  //      always show only "switch.grid_time_of_use_*" entities.)
-  //   2. Else if `brand_filter: false` -> no filter.
-  //   3. Else -> look up BRAND_PATTERNS[current brand] and use them.
+  //   1. If `brand_filter: false` -> no filter.
+  //   2. Else -> look up BRAND_PATTERNS[current brand] and use them.
   //
   // Returns null for "no filter" (lets ha-entity-picker show everything).
   _buildBrandFilter() {
-    // (1) Explicit regex overrides everything else.
-    if (this._config.filter_pattern) {
-      let re;
-      try {
-        re = new RegExp(this._config.filter_pattern, "i");
-      } catch (err) {
-        console.error(
-          "opcom-entity-picker-row: invalid filter_pattern",
-          this._config.filter_pattern,
-          err
-        );
-        return null;
-      }
-      return (stateObj) =>
-        !!(stateObj && stateObj.entity_id && re.test(stateObj.entity_id));
-    }
-
-    // (2) Opt-out of brand filter.
+    // (1) Opt-out of brand filter.
     if (this._config.brand_filter === false) return null;
 
-    // (3) Brand-based filter from BRAND_PATTERNS.
+    // (2) Brand-based filter from BRAND_PATTERNS.
     const brandState = this.hass.states["input_select.opcom_inverter_type"];
     const brand = brandState ? brandState.state : "None";
     const patterns = BRAND_PATTERNS[brand];
