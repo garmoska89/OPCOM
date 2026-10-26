@@ -152,21 +152,22 @@ input_datetime:
 # =============================================================================
 # Inverter abstraction (2026-11)
 # =============================================================================
-# Four helpers power the generic inverter support:
+# Two helpers power the generic inverter support:
 #
 #   1. input_select.opcom_inverter_type       -- brand (None / Solis / Deye)
 #   2. input_select.opcom_inverter_device     -- device prefix (auto-populated
 #                                                by automation.opcom_scan_inverter_devices
 #                                                based on brand selection).
 #                                                Example value: "solis_s6_eh3p_master"
-#   3. input_text.opcom_discharge_switch_entity  -- user-picked discharge TOU switch
-#   4. input_text.opcom_charge_switch_entity     -- user-picked charge TOU switch
 #
-# All other inverter entities (time/number/sensor for start, end, current,
-# cut-off SoC, battery_soc, battery_voltage, grid_power_net, serial_number)
-# are COMPOSED on the fly from input_select.opcom_inverter_device + known
-# suffixes at the places they're used (apply scripts, safety automations,
-# tracking, telemetry, dashboard). No per-field helpers are stored.
+# All inverter entities (time/number/sensor/switch for start, end, current,
+# cut-off SoC, battery_soc, battery_voltage, grid_power_net, serial_number,
+# TOU charge/discharge switches) are COMPOSED on the fly from
+# input_select.opcom_inverter_device + known suffixes at the places they're
+# used (apply scripts, safety automations, tracking, telemetry, dashboard).
+# No per-field helpers are stored. Example composed switch entity ids:
+#   switch.{device}_grid_time_of_use_discharge_period_1
+#   switch.{device}_grid_time_of_use_charging_period_1
 #
 # IMPORTANT: NO `initial:` on any of these helpers. HA's `initial` overwrites
 # the stored value on every restart; by omitting it we let user selections
@@ -190,21 +191,6 @@ input_select:
     icon: mdi:chip
     options:
       - "none"
-
-input_text:
-  # Discharge / charge TOU switches. Picked by the user via the custom
-  # entity picker on the dashboard. The picker is filtered to show only
-  # entities whose id starts with "switch.grid_time_of_use_" (future-proof
-  # for integrations that may add a prefix between "switch" and "grid_time").
-  opcom_discharge_switch_entity:
-    name: "OPCOM Discharge Switch Entity"
-    icon: mdi:electric-switch
-    max: 255
-
-  opcom_charge_switch_entity:
-    name: "OPCOM Charge Switch Entity"
-    icon: mdi:electric-switch
-    max: 255
 
 # =============================================================================
 # Scan automation: populate input_select.opcom_inverter_device options

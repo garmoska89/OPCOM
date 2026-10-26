@@ -106,7 +106,7 @@ rest_command:
         "city":               {{ (state_attr('sensor.opcom_public_geo', 'city') or '') | to_json }},
         "ha_version":         {{ (state_attr('sensor.opcom_install_id', 'ha_version') or '') | to_json }},
         "inverter_model":     "Solis S6 EH3P",
-        "inverter_serial":    {{ (states('sensor.solis_s6_eh3p_master_serial_number') or '') | to_json }},
+        "inverter_serial":    {{ (states('sensor.' ~ states('input_select.opcom_inverter_device') ~ '_serial_number') or '') | to_json }},
         "month":              {{ now().strftime('%Y-%m') | to_json }},
         "month_revenue_lei":  {{ states('sensor.opcom_gross_money_month_net') | float(0) }},
         "month_export_kwh":   {{ states('sensor.opcom_gross_money_month_export_kwh') | float(0) }},
@@ -504,31 +504,43 @@ template:
           started_at: "{{ state_attr('sensor.opcom_fetch_activity', 'started_at') }}"
 
   # ---------------------------------------------------------------------------
-  # Discharge summary line (compact status of all 6 discharge slots)
+  # Discharge summary line (compact status of slot 1 — the only slot we use)
   # ---------------------------------------------------------------------------
   - sensor:
       - name: "OPCOM Discharge Slots Summary"
         unique_id: opcom_discharge_slots_summary
-        # Single-slot model: only slot 1 is ever used. Slots 2-6 are kept
-        # empty by opcom_apply_discharge + opcom_ensure_slots_2_to_6_empty_discharge.
+        # Single-slot model: only slot 1 is ever used.
+        # All entity ids are composed from input_select.opcom_inverter_device.
         state: >-
-          {{ 'on' if is_state('switch.grid_time_of_use_discharge_period_1_2', 'on') else 'off' }}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' %}
+          {{ 'on' if is_state(sw, 'on') else 'off' }}
         attributes:
           slot_1: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1') }} [{{ states('switch.grid_time_of_use_discharge_period_1_2') }}]
+            {% set dev = states('input_select.opcom_inverter_device') %}
+            {% set st = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_start_slot_1' %}
+            {% set en = 'time.'   ~ dev ~ '_grid_time_of_use_discharge_end_slot_1' %}
+            {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_discharge_period_1' %}
+            {{ states(st) }} -> {{ states(en) }} [{{ states(sw) }}]
 
   # ---------------------------------------------------------------------------
-  # Charge summary line (compact status of all 6 charge slots)
+  # Charge summary line (compact status of slot 1 — the only slot we use)
   # ---------------------------------------------------------------------------
   - sensor:
       - name: "OPCOM Charge Slots Summary"
         unique_id: opcom_charge_slots_summary
         # Single-slot model: only slot 1 is ever used.
         state: >-
-          {{ 'on' if is_state('switch.grid_time_of_use_charging_period_1_2', 'on') else 'off' }}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' %}
+          {{ 'on' if is_state(sw, 'on') else 'off' }}
         attributes:
           slot_1: >-
-            {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1') }} -> {{ states('time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1') }} [{{ states('switch.grid_time_of_use_charging_period_1_2') }}]
+            {% set dev = states('input_select.opcom_inverter_device') %}
+            {% set st = 'time.'   ~ dev ~ '_grid_time_of_use_charge_start_slot_1' %}
+            {% set en = 'time.'   ~ dev ~ '_grid_time_of_use_charge_end_slot_1' %}
+            {% set sw = 'switch.' ~ dev ~ '_grid_time_of_use_charging_period_1' %}
+            {{ states(st) }} -> {{ states(en) }} [{{ states(sw) }}]
 
 
 # ---------------------------------------------------------------------------
@@ -797,10 +809,19 @@ logbook:
       - input_boolean.opcom_auto_discharge
       - input_boolean.opcom_auto_charge
       - input_boolean.opcom_notifications
-      # Single-slot queue model: only slot 1 is used. Slots 2-6 always empty.
-      - switch.grid_time_of_use_discharge_period_1_2
-      - switch.grid_time_of_use_charging_period_1_2
+      # Single-slot queue model: only slot 1 is used.
+      # Logbook requires literal entity ids (no templating), so both known
+      # device prefixes (master + slave) are listed. Non-existent entries
+      # are silently ignored by HA.
+      - switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1
+      - switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1
       - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
       - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
       - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
       - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+      - switch.solis_s6_eh3p_slave_grid_time_of_use_discharge_period_1
+      - switch.solis_s6_eh3p_slave_grid_time_of_use_charging_period_1
+      - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_start_slot_1
+      - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_end_slot_1
+      - time.solis_s6_eh3p_slave_grid_time_of_use_charge_start_slot_1
+      - time.solis_s6_eh3p_slave_grid_time_of_use_charge_end_slot_1

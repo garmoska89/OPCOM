@@ -4,7 +4,8 @@
 # OPCOM Battery Energy Tracking
 # =============================================================================
 # Tracks energy injected to / consumed from grid and associated revenue/cost.
-# Source: sensor.solis_s6_eh3p_master_grid_power_net (W)
+# Source: sensor.{device}_grid_power_net (W) — composed from
+#   input_select.opcom_inverter_device so master vs slave is honored.
 #   negative = exporting to grid
 #   positive = importing from grid
 #
@@ -23,7 +24,8 @@ template:
         device_class: power
         state_class: measurement
         state: >-
-          {% set net = states('sensor.solis_s6_eh3p_master_grid_power_net') | float(0) %}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set net = states('sensor.' ~ dev ~ '_grid_power_net') | float(0) %}
           {% if net < 0 %}
             {{ net | abs | round(1) }}
           {% else %}
@@ -37,7 +39,8 @@ template:
         device_class: power
         state_class: measurement
         state: >-
-          {% set net = states('sensor.solis_s6_eh3p_master_grid_power_net') | float(0) %}
+          {% set dev = states('input_select.opcom_inverter_device') %}
+          {% set net = states('sensor.' ~ dev ~ '_grid_power_net') | float(0) %}
           {% if net > 0 %}
             {{ net | round(1) }}
           {% else %}

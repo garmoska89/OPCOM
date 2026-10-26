@@ -35,9 +35,10 @@ views:
                   {% set c = state_attr('sensor.opcom_schedule', 'charge') %} {%
                   set ts = state_attr('sensor.opcom_schedule', 'timestamp') %}
                   {% set cycle = state_attr('sensor.opcom_schedule', 'cycle') %}
-                  {% set soc = states('sensor.solis_s6_eh3p_master_battery_soc')
+                  {% set dev = states('input_select.opcom_inverter_device') %}
+                  {% set soc = states('sensor.' ~ dev ~ '_battery_soc')
                   %} {% set voltage =
-                  states('sensor.solis_s6_eh3p_master_battery_voltage') %} {%
+                  states('sensor.' ~ dev ~ '_battery_voltage') %} {%
                   set is_disch = states('sensor.opcom_is_discharging') %} {% set
                   is_chrg = states('sensor.opcom_is_charging') %} {% set act =
                   states('sensor.opcom_fetch_activity') %} {% set hlt =
@@ -935,16 +936,6 @@ views:
                 - entity: input_select.opcom_inverter_device
                   name: Inverter Device
                   icon: mdi:chip
-                - type: section
-                  label: Time-of-use switches
-                - type: custom:opcom-entity-picker-row
-                  entity: input_text.opcom_discharge_switch_entity
-                  name: Discharge Switch
-                  filter_pattern: ^switch\.grid_time_of_use_discharge
-                - type: custom:opcom-entity-picker-row
-                  entity: input_text.opcom_charge_switch_entity
-                  name: Charge Switch
-                  filter_pattern: ^switch\.grid_time_of_use_charging
       - type: conditional
         conditions:
           - entity: input_select.opcom_inverter_type
@@ -952,18 +943,10 @@ views:
         card:
           type: custom:config-template-card
           entities:
-            - input_text.opcom_discharge_switch_entity
-            - input_text.opcom_charge_switch_entity
             - input_select.opcom_inverter_device
             - input_select.opcom_inverter_type
           variables:
             d: states['input_select.opcom_inverter_device'].state || 'none'
-            d_sw: >-
-              states['input_text.opcom_discharge_switch_entity'].state ||
-              'sensor.unavailable'
-            c_sw: >-
-              states['input_text.opcom_charge_switch_entity'].state ||
-              'sensor.unavailable'
           card:
             type: entities
             title: Slots
@@ -990,7 +973,7 @@ views:
                   }
             entities:
               - type: custom:multiple-entity-row
-                entity: ${d_sw}
+                entity: ${'switch.' + d + '_grid_time_of_use_discharge_period_1'}
                 name: Discharge
                 show_state: false
                 toggle: true
@@ -1011,7 +994,7 @@ views:
                   - entity: ${'time.' + d + '_grid_time_of_use_discharge_end_slot_1'}
                     name: End
               - type: custom:multiple-entity-row
-                entity: ${c_sw}
+                entity: ${'switch.' + d + '_grid_time_of_use_charging_period_1'}
                 name: Charge
                 show_state: false
                 toggle: true
@@ -1047,12 +1030,21 @@ views:
           - sensor.opcom_is_charging
           - input_boolean.opcom_auto_discharge
           - input_boolean.opcom_auto_charge
-          - switch.grid_time_of_use_discharge_period_1_2
+          # Slot-1 TOU entities. Logbook card requires literal entity ids
+          # (no templating), so both known device prefixes (master + slave)
+          # are listed. Missing entries are silently ignored by HA.
+          - switch.solis_s6_eh3p_master_grid_time_of_use_discharge_period_1
+          - switch.solis_s6_eh3p_master_grid_time_of_use_charging_period_1
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_start_slot_1
           - time.solis_s6_eh3p_master_grid_time_of_use_discharge_end_slot_1
-          - switch.grid_time_of_use_charging_period_1_2
           - time.solis_s6_eh3p_master_grid_time_of_use_charge_start_slot_1
           - time.solis_s6_eh3p_master_grid_time_of_use_charge_end_slot_1
+          - switch.solis_s6_eh3p_slave_grid_time_of_use_discharge_period_1
+          - switch.solis_s6_eh3p_slave_grid_time_of_use_charging_period_1
+          - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_start_slot_1
+          - time.solis_s6_eh3p_slave_grid_time_of_use_discharge_end_slot_1
+          - time.solis_s6_eh3p_slave_grid_time_of_use_charge_start_slot_1
+          - time.solis_s6_eh3p_slave_grid_time_of_use_charge_end_slot_1
     type: masonry
     title: OPCOM Status/Debug
     path: opcom-status
