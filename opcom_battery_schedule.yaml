@@ -28,6 +28,17 @@ shell_command:
   opcom_calc_schedule: >-
     python3 /config/packages/opcom/scripts/opcom_battery_calc.py /config/packages/opcom/scripts/opcom_battery_input.json
 
+  # Surgical "clear one side" of the schedule JSON. Used by the disable
+  # automations below when the user flips Auto Discharge / Auto Charge OFF
+  # so the P1..Pn windows disappear from the dashboard immediately without
+  # running the full optimizer (which would be wasted work on a disabled
+  # side). Calc script preserves the other side's periods intact.
+  opcom_clear_discharge_queue: >-
+    python3 /config/packages/opcom/scripts/opcom_battery_calc.py --clear-side discharge
+
+  opcom_clear_charge_queue: >-
+    python3 /config/packages/opcom/scripts/opcom_battery_calc.py --clear-side charge
+
   opcom_write_schedule_input: >-
     python3 /config/packages/opcom/scripts/opcom_write_input.py
     --today-prices '{{ state_attr("sensor.opcom_prices", "today_prices") }}'
@@ -911,6 +922,23 @@ automation:
       - service: script.opcom_recalculate
 
   # ---- Disable discharge when Auto Discharge turned off ---------------------
+  # When the user flips Auto Discharge OFF, two things must happen:
+  #   1. Inverter slot-1 registers are wiped (switch off + start/end 00:00).
+  #      -> handled by script.opcom_wipe_discharge_slot1
+  #   2. OPCOM's INTERNAL calculated-window queue (the discharge.periods
+  #      list inside opcom_battery_schedule.json on disk, mirrored by
+  #      sensor.opcom_schedule) must be cleared immediately so the UI
+  #      dashboard stops showing P1..Pn windows that will never execute.
+  #
+  # IMPORTANT - do NOT re-run the full Python optimizer here (would be
+  # wasted work for a side the user just disabled). Instead we call the
+  # calc script with --clear-side discharge which surgically blanks ONLY
+  # that side of the JSON in <100ms, preserving the charge side intact.
+  #
+  # Then we force sensor.opcom_schedule_raw to re-cat the file right away
+  # (its scan_interval is 10s, otherwise the UI would show stale windows
+  # for up to 10s after the clear). Finally we toggle schedule_refresh
+  # to re-render the template sensor that mirrors the raw sensor.
   - id: opcom_disable_discharge
     alias: "OPCOM - Disable Discharge (auto off)"
     trigger:
@@ -918,9 +946,29 @@ automation:
         entity_id: input_boolean.opcom_auto_discharge
         to: "off"
     action:
+      # Step 1: wipe slot-1 registers on the inverter
       - service: script.opcom_wipe_discharge_slot1
+      # Step 2: surgically blank the discharge side of the schedule JSON
+      - service: shell_command.opcom_clear_discharge_queue
+      - delay: "00:00:01"
+      # Step 3: force the command_line sensor to re-cat the fresh JSON NOW
+      # (bypasses its 10s scan_interval; without this the UI shows stale
+      # P1..Pn until the next scheduled scan).
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_schedule_raw
+      - delay: "00:00:01"
+      # Step 4: re-render the template sensor that mirrors the raw sensor
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:01"
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
 
   # ---- Disable charge when Auto Charge turned off --------------------------
+  # Mirrors opcom_disable_discharge: wipe registers + surgical queue clear.
   - id: opcom_disable_charge
     alias: "OPCOM - Disable Charge (auto off)"
     trigger:
@@ -928,7 +976,24 @@ automation:
         entity_id: input_boolean.opcom_auto_charge
         to: "off"
     action:
+      # Step 1: wipe slot-1 registers on the inverter
       - service: script.opcom_wipe_charge_slot1
+      # Step 2: surgically blank the charge side of the schedule JSON
+      - service: shell_command.opcom_clear_charge_queue
+      - delay: "00:00:01"
+      # Step 3: force the command_line sensor to re-cat the fresh JSON NOW
+      - service: homeassistant.update_entity
+        target:
+          entity_id: sensor.opcom_schedule_raw
+      - delay: "00:00:01"
+      # Step 4: re-render the template sensor that mirrors the raw sensor
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:01"
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
 
   # ---- Clean switch between inverters ---------------------------------------
   # When the user DELIBERATELY changes inverter_type or inverter_device, we
