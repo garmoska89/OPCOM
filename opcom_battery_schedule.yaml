@@ -911,6 +911,17 @@ automation:
       - service: script.opcom_recalculate
 
   # ---- Disable discharge when Auto Discharge turned off ---------------------
+  # When the user flips Auto Discharge OFF, two things must happen:
+  #   1. Inverter slot-1 registers are wiped (switch off + start/end 00:00).
+  #      -> handled by script.opcom_wipe_discharge_slot1
+  #   2. OPCOM's INTERNAL calculated-window queue (sensor.opcom_schedule
+  #      discharge.periods, backed by opcom_battery_schedule.json on disk)
+  #      must also be cleared so the dashboard stops showing stale windows
+  #      that will never execute. The regular recalc won't run while auto
+  #      is off (automation.opcom_dynamic_recalc requires at least one auto
+  #      boolean on), so we regenerate the schedule JSON explicitly here.
+  #      With auto_discharge:false the Python returns {"status":"disabled"}
+  #      with no "periods" key, so the UI queue goes empty.
   - id: opcom_disable_discharge
     alias: "OPCOM - Disable Discharge (auto off)"
     trigger:
@@ -918,9 +929,24 @@ automation:
         entity_id: input_boolean.opcom_auto_discharge
         to: "off"
     action:
+      # Step 1: wipe slot-1 registers on the inverter
       - service: script.opcom_wipe_discharge_slot1
+      # Step 2: regenerate schedule JSON so the internal queue clears
+      - service: shell_command.opcom_write_schedule_input
+      - delay: "00:00:02"
+      - service: shell_command.opcom_calc_schedule
+      - delay: "00:00:02"
+      # Force sensor.opcom_schedule to re-read the fresh (empty) JSON file
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:01"
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
 
   # ---- Disable charge when Auto Charge turned off --------------------------
+  # Mirrors opcom_disable_discharge: wipe registers + clear internal queue.
   - id: opcom_disable_charge
     alias: "OPCOM - Disable Charge (auto off)"
     trigger:
@@ -928,7 +954,21 @@ automation:
         entity_id: input_boolean.opcom_auto_charge
         to: "off"
     action:
+      # Step 1: wipe slot-1 registers on the inverter
       - service: script.opcom_wipe_charge_slot1
+      # Step 2: regenerate schedule JSON so the internal queue clears
+      - service: shell_command.opcom_write_schedule_input
+      - delay: "00:00:02"
+      - service: shell_command.opcom_calc_schedule
+      - delay: "00:00:02"
+      # Force sensor.opcom_schedule to re-read the fresh (empty) JSON file
+      - service: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
+      - delay: "00:00:01"
+      - service: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.opcom_schedule_refresh
 
   # ---- Clean switch between inverters ---------------------------------------
   # When the user DELIBERATELY changes inverter_type or inverter_device, we
