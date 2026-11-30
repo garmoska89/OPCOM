@@ -413,10 +413,65 @@ def calculate_charge(params: dict) -> dict:
     }
 
 
+def clear_side(side: str) -> int:
+    """Surgically blank one side (charge or discharge) in the output JSON.
+
+    Called by HA when the user turns Auto Charge/Discharge OFF, to make the
+    P1..Pn windows disappear from the dashboard immediately without running
+    a full optimizer pass (which would be wasted work since the user just
+    said "don't run this side").
+
+    - Loads the existing /config/www/opcom/opcom_battery_schedule.json.
+    - Replaces the targeted side with the same "disabled" shape the main
+      calc writes when the auto-boolean is off: {"status":"disabled",
+      "message":"Auto <side> is off"}.
+    - Leaves the OTHER side's "periods" intact so its queue stays visible.
+    - If the file is missing / unreadable, writes a minimal stub with BOTH
+      sides empty (safe fallback).
+
+    Exit codes: 0 ok, 1 on bad arg.
+    """
+    if side not in ("charge", "discharge"):
+        print(json.dumps({"status": "error",
+                          "message": f"--clear-side expects 'charge' or 'discharge', got '{side}'"}))
+        return 1
+
+    disabled_block = {"status": "disabled", "message": f"Auto {side} is off"}
+
+    # Try to preserve the untouched side. Fall back to a fresh stub on any error.
+    try:
+        current = json.loads(OUTPUT_FILE.read_text("utf-8"))
+    except (OSError, json.JSONDecodeError):
+        current = {
+            "timestamp": "",
+            "cycle": "",
+            "current_soc": 0,
+            "battery_voltage": 48,
+            "discharge": {},
+            "charge": {},
+        }
+
+    current[side] = disabled_block
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_FILE.write_text(json.dumps(current, indent=2, ensure_ascii=False), "utf-8")
+
+    print(json.dumps({"status": "ok", "message": f"Cleared {side} side"}, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
-        print(json.dumps({"status": "error", "message": "Usage: script.py <input.json>"}))
+        print(json.dumps({"status": "error", "message": "Usage: script.py <input.json> OR script.py --clear-side <charge|discharge>"}))
         return 1
+
+    # Lightweight branch: HA calls this when the user flips an auto toggle OFF
+    # to blank one side of the schedule JSON without running the full optimizer.
+    if sys.argv[1] == "--clear-side":
+        if len(sys.argv) < 3:
+            print(json.dumps({"status": "error", "message": "--clear-side requires an argument: charge or discharge"}))
+            return 1
+        return clear_side(sys.argv[2])
 
     input_file = Path(sys.argv[1])
     if not input_file.exists():

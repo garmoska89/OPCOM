@@ -5,14 +5,20 @@ views:
     sections:
       - type: grid
         cards:
-          - type: gauge
-            entity: sensor.batt_avg
-            needle: true
-            severity:
-              green: 60
-              yellow: 25
-              red: 0
-            name: BATT %
+          - type: vertical-stack
+            cards:
+              - type: gauge
+                entity: sensor.batt_avg
+                needle: true
+                severity:
+                  green: 60
+                  yellow: 25
+                  red: 0
+                name: BATT %
+              - type: markdown
+                content: >-
+                  <center><b>{{ states('sensor.battwatagetotal') | float(0) |
+                  round(0) | int }} W</b></center>
           - type: vertical-stack
             card_mod:
               style: |
@@ -36,12 +42,11 @@ views:
                   set ts = state_attr('sensor.opcom_schedule', 'timestamp') %}
                   {% set cycle = state_attr('sensor.opcom_schedule', 'cycle') %}
                   {% set dev = states('input_select.opcom_inverter_device') %}
-                  {% set soc = states('sensor.' ~ dev ~ '_battery_soc')
-                  %} {% set voltage =
-                  states('sensor.' ~ dev ~ '_battery_voltage') %} {%
-                  set is_disch = states('sensor.opcom_is_discharging') %} {% set
-                  is_chrg = states('sensor.opcom_is_charging') %} {% set act =
-                  states('sensor.opcom_fetch_activity') %} {% set hlt =
+                  {% set soc = states('sensor.' ~ dev ~ '_battery_soc') %} {%
+                  set voltage = states('sensor.' ~ dev ~ '_battery_voltage') %}
+                  {% set is_disch = states('sensor.opcom_is_discharging') %} {%
+                  set is_chrg = states('sensor.opcom_is_charging') %} {% set act
+                  = states('sensor.opcom_fetch_activity') %} {% set hlt =
                   states('sensor.opcom_fetch_health') %} {% if act and
                   act.startswith('READING') %}<font color="#F57F17"><b>&#128260;
                   READING FROM OPCOM: {{ act | replace('READING ', '')
@@ -848,6 +853,174 @@ views:
           **OPCOM raw data date:** {{ states('sensor.opcom_raw_data') }}
           &nbsp;|&nbsp; **Schedule timestamp:** {{
           states('sensor.opcom_schedule') }}
+      - type: vertical-stack
+        cards:
+          - type: entities
+            title: Inverter Setup
+            show_header_toggle: false
+            state_color: true
+            entities:
+              - entity: input_select.opcom_inverter_type
+                name: Inverter Type
+                icon: mdi:solar-power-variant
+          - type: conditional
+            conditions:
+              - entity: input_select.opcom_inverter_type
+                state_not: None
+              - entity: input_select.opcom_inverter_type
+                state_not: unknown
+              - entity: input_select.opcom_inverter_type
+                state_not: unavailable
+            card:
+              type: entities
+              show_header_toggle: false
+              state_color: true
+              entities:
+                - entity: input_select.opcom_inverter_device
+                  name: Inverter Device
+                  icon: mdi:chip
+          - type: conditional
+            conditions:
+              - entity: input_select.opcom_inverter_type
+                state_not: None
+              - entity: input_select.opcom_inverter_type
+                state_not: unknown
+              - entity: input_select.opcom_inverter_type
+                state_not: unavailable
+              - entity: input_select.opcom_inverter_device
+                state_not: none
+              - entity: input_select.opcom_inverter_device
+                state_not: unknown
+              - entity: input_select.opcom_inverter_device
+                state_not: unavailable
+            card:
+              type: custom:config-template-card
+              entities:
+                - sensor.opcom_entity_discharge_switch
+                - sensor.opcom_entity_discharge_start
+                - sensor.opcom_entity_discharge_end
+                - sensor.opcom_entity_discharge_current
+                - sensor.opcom_entity_discharge_cutoff
+                - sensor.opcom_entity_charge_switch
+                - sensor.opcom_entity_charge_start
+                - sensor.opcom_entity_charge_end
+                - sensor.opcom_entity_charge_current
+                - sensor.opcom_entity_charge_cutoff
+                - >-
+                  ${(states['sensor.opcom_entity_discharge_switch']   ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_discharge_start']    ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_discharge_end']      ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_discharge_current']  ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_discharge_cutoff']   ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_charge_switch']      ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_charge_start']       ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_charge_end']         ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_charge_current']     ||
+                  {}).state || 'none'}
+                - >-
+                  ${(states['sensor.opcom_entity_charge_cutoff']      ||
+                  {}).state || 'none'}
+              variables:
+                d_sw: >-
+                  (states['sensor.opcom_entity_discharge_switch'] || {}).state
+                  || 'unavailable_entity'
+                d_st: >-
+                  (states['sensor.opcom_entity_discharge_start']  || {}).state
+                  || 'unavailable_entity'
+                d_en: >-
+                  (states['sensor.opcom_entity_discharge_end']    || {}).state
+                  || 'unavailable_entity'
+                d_cu: >-
+                  (states['sensor.opcom_entity_discharge_current']|| {}).state
+                  || 'unavailable_entity'
+                d_sc: >-
+                  (states['sensor.opcom_entity_discharge_cutoff'] || {}).state
+                  || 'unavailable_entity'
+                c_sw: >-
+                  (states['sensor.opcom_entity_charge_switch']    || {}).state
+                  || 'unavailable_entity'
+                c_st: >-
+                  (states['sensor.opcom_entity_charge_start']     || {}).state
+                  || 'unavailable_entity'
+                c_en: >-
+                  (states['sensor.opcom_entity_charge_end']       || {}).state
+                  || 'unavailable_entity'
+                c_cu: >-
+                  (states['sensor.opcom_entity_charge_current']   || {}).state
+                  || 'unavailable_entity'
+                c_sc: >-
+                  (states['sensor.opcom_entity_charge_cutoff']    || {}).state
+                  || 'unavailable_entity'
+              card:
+                type: entities
+                show_header_toggle: false
+                state_color: true
+                card_mod:
+                  style:
+                    hui-generic-entity-row $: |
+                      .info, .info.pointer {
+                        flex: 0 0 80px !important;
+                        min-width: 80px !important;
+                        max-width: 80px !important;
+                        margin-left: -6px !important;
+                      }
+                    multiple-entity-row$: |
+                      .entities-row {
+                        justify-content: flex-end !important;
+                        gap: 14px !important;
+                      }
+                      .entity {
+                        min-width: 64px !important;
+                        width: 64px !important;
+                        text-align: center !important;
+                      }
+                entities:
+                  - type: custom:multiple-entity-row
+                    entity: ${d_sw}
+                    name: Discharge
+                    show_state: false
+                    toggle: true
+                    icon: mdi:battery-arrow-up
+                    entities:
+                      - entity: ${d_cu}
+                        name: A
+                      - entity: ${d_sc}
+                        name: SoC
+                      - entity: ${d_st}
+                        name: Start
+                      - entity: ${d_en}
+                        name: End
+                  - type: custom:multiple-entity-row
+                    entity: ${c_sw}
+                    name: Charge
+                    show_state: false
+                    toggle: true
+                    icon: mdi:battery-arrow-down
+                    entities:
+                      - entity: ${c_cu}
+                        name: A
+                      - entity: ${c_sc}
+                        name: SoC
+                      - entity: ${c_st}
+                        name: Start
+                      - entity: ${c_en}
+                        name: End
       - type: horizontal-stack
         cards:
           - type: button
@@ -914,147 +1087,6 @@ views:
           /config/packages/opcom/scripts/opcom_log_cache/
 
           </div>
-      - type: vertical-stack
-        cards:
-          - type: entities
-            title: Inverter Setup
-            show_header_toggle: false
-            state_color: true
-            entities:
-              - entity: input_select.opcom_inverter_type
-                name: Inverter Type
-                icon: mdi:solar-power-variant
-          - type: conditional
-            conditions:
-              - entity: input_select.opcom_inverter_type
-                state_not: "None"
-              - entity: input_select.opcom_inverter_type
-                state_not: "unknown"
-              - entity: input_select.opcom_inverter_type
-                state_not: "unavailable"
-            card:
-              type: entities
-              show_header_toggle: false
-              state_color: true
-              entities:
-                - entity: input_select.opcom_inverter_device
-                  name: Inverter Device
-                  icon: mdi:chip
-          # ---- Slot 1 live view (merged from standalone Slots card) --------
-          # Shows the live Discharge and Charge slot-1 values on the same
-          # Inverter Setup panel. Only visible when BOTH type and device are
-          # set to real values. All entity ids resolved via the global
-          # registry (sensor.opcom_entity_*) so brand/device changes retarget
-          # automatically.
-          - type: conditional
-            conditions:
-              - entity: input_select.opcom_inverter_type
-                state_not: "None"
-              - entity: input_select.opcom_inverter_type
-                state_not: "unknown"
-              - entity: input_select.opcom_inverter_type
-                state_not: "unavailable"
-              - entity: input_select.opcom_inverter_device
-                state_not: "none"
-              - entity: input_select.opcom_inverter_device
-                state_not: "unknown"
-              - entity: input_select.opcom_inverter_device
-                state_not: "unavailable"
-            card:
-              type: custom:config-template-card
-              # The `entities:` list below drives when the card RE-RENDERS.
-              # Must include BOTH the registry sensors (brand/device change)
-              # AND the resolved inverter entities (slot-1 updates), the
-              # latter extracted via JS template so changing brand/device
-              # retargets the subscription.
-              entities:
-                # Reactivity on registry (brand/device change)
-                - sensor.opcom_entity_discharge_switch
-                - sensor.opcom_entity_discharge_start
-                - sensor.opcom_entity_discharge_end
-                - sensor.opcom_entity_discharge_current
-                - sensor.opcom_entity_discharge_cutoff
-                - sensor.opcom_entity_charge_switch
-                - sensor.opcom_entity_charge_start
-                - sensor.opcom_entity_charge_end
-                - sensor.opcom_entity_charge_current
-                - sensor.opcom_entity_charge_cutoff
-                # Reactivity on inverter writes (slot-1 updates)
-                - ${(states['sensor.opcom_entity_discharge_switch']   || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_discharge_start']    || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_discharge_end']      || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_discharge_current']  || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_discharge_cutoff']   || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_charge_switch']      || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_charge_start']       || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_charge_end']         || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_charge_current']     || {}).state || 'none'}
-                - ${(states['sensor.opcom_entity_charge_cutoff']      || {}).state || 'none'}
-              variables:
-                d_sw: (states['sensor.opcom_entity_discharge_switch'] || {}).state || 'unavailable_entity'
-                d_st: (states['sensor.opcom_entity_discharge_start']  || {}).state || 'unavailable_entity'
-                d_en: (states['sensor.opcom_entity_discharge_end']    || {}).state || 'unavailable_entity'
-                d_cu: (states['sensor.opcom_entity_discharge_current']|| {}).state || 'unavailable_entity'
-                d_sc: (states['sensor.opcom_entity_discharge_cutoff'] || {}).state || 'unavailable_entity'
-                c_sw: (states['sensor.opcom_entity_charge_switch']    || {}).state || 'unavailable_entity'
-                c_st: (states['sensor.opcom_entity_charge_start']     || {}).state || 'unavailable_entity'
-                c_en: (states['sensor.opcom_entity_charge_end']       || {}).state || 'unavailable_entity'
-                c_cu: (states['sensor.opcom_entity_charge_current']   || {}).state || 'unavailable_entity'
-                c_sc: (states['sensor.opcom_entity_charge_cutoff']    || {}).state || 'unavailable_entity'
-              card:
-                type: entities
-                show_header_toggle: false
-                state_color: true
-                card_mod:
-                  style:
-                    hui-generic-entity-row $: |
-                      .info, .info.pointer {
-                        flex: 0 0 80px !important;
-                        min-width: 80px !important;
-                        max-width: 80px !important;
-                        margin-left: -6px !important;
-                      }
-                    multiple-entity-row$: |
-                      .entities-row {
-                        justify-content: flex-end !important;
-                        gap: 14px !important;
-                      }
-                      .entity {
-                        min-width: 64px !important;
-                        width: 64px !important;
-                        text-align: center !important;
-                      }
-                entities:
-                  - type: custom:multiple-entity-row
-                    entity: ${d_sw}
-                    name: Discharge
-                    show_state: false
-                    toggle: true
-                    icon: mdi:battery-arrow-up
-                    entities:
-                      - entity: ${d_cu}
-                        name: A
-                      - entity: ${d_sc}
-                        name: SoC
-                      - entity: ${d_st}
-                        name: Start
-                      - entity: ${d_en}
-                        name: End
-                  - type: custom:multiple-entity-row
-                    entity: ${c_sw}
-                    name: Charge
-                    show_state: false
-                    toggle: true
-                    icon: mdi:battery-arrow-down
-                    entities:
-                      - entity: ${c_cu}
-                        name: A
-                      - entity: ${c_sc}
-                        name: SoC
-                      - entity: ${c_st}
-                        name: Start
-                      - entity: ${c_en}
-                        name: End
       - type: logbook
         title: Action Log (live, most recent first)
         hours_to_show: 24
@@ -1073,12 +1105,6 @@ views:
           - sensor.opcom_is_charging
           - input_boolean.opcom_auto_discharge
           - input_boolean.opcom_auto_charge
-          # BRAND-AGNOSTIC: we deliberately do NOT list raw inverter entities
-          # (switch/time slot_1) here. The Lovelace logbook card requires
-          # literal entity ids (no templating), so hardcoding would lock us
-          # to one brand (Solis) and one device (master/slave). Instead we
-          # use OPCOM-internal generic sensors that reflect slot-1 state
-          # regardless of which inverter brand or device is picked.
           - sensor.opcom_discharge_slots_summary
           - sensor.opcom_charge_slots_summary
           - input_boolean.opcom_discharge_apply_wrote
