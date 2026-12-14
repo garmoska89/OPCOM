@@ -207,13 +207,16 @@ template:
         state: >-
           {{ 1 if is_state('sensor.opcom_is_discharging', 'on') else 0 }}
         attributes:
-          # Price (lei/MWh) while active; while NOT active = today's minimum price
-          # (= chart baseline -> zero-height block). The chart reads the HISTORY
-          # of this attribute: the block runs from the real start to the real
-          # stop. A numeric off value is needed because a lone point followed by
-          # null would draw nothing.
+          # Price (lei/MWh) while active; while NOT active = 0. The chart reads the
+          # HISTORY of this attribute: the block runs from the real start to the
+          # real stop. A numeric off value is needed because a lone point followed
+          # by null would draw nothing. The off value MUST be 0 and the chart's
+          # y-axis MUST include 0 (see yaxis.min in the dashboard): an area is
+          # filled from the axis origin, so 0 gives a zero-height block. (It used
+          # to be today's minimum price, which drew a block on the chart while
+          # nothing was running.)
           price_active: >-
-            {% if is_state('sensor.opcom_is_discharging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}{{ states('sensor.opcom_today_min') | float(0) }}{% endif %}
+            {% if is_state('sensor.opcom_is_discharging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}0{% endif %}
 
       - name: "OPCOM Charged Slot"
         unique_id: opcom_charged_slot
@@ -223,7 +226,7 @@ template:
           {{ 1 if is_state('sensor.opcom_is_charging', 'on') else 0 }}
         attributes:
           price_active: >-
-            {% if is_state('sensor.opcom_is_charging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}{{ states('sensor.opcom_today_min') | float(0) }}{% endif %}
+            {% if is_state('sensor.opcom_is_charging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}0{% endif %}
 
       # ---- Label for the chart day selector (< Today >) ----
       - name: "OPCOM Chart Day Label"
