@@ -453,6 +453,10 @@ views:
                 yaxis:
                   - id: price
                     decimals: 0
+                    # Soft minimum 0 (goes lower only for negative prices). The
+                    # "Discharged"/"Charged" areas are 0 while idle, so the axis
+                    # must include 0 or they would draw a block.
+                    min: "~0"
                     apex_config:
                       title:
                         text: lei/MWh
