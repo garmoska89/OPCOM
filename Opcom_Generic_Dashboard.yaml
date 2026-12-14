@@ -442,6 +442,9 @@ views:
                     }
                 header:
                   show: false
+                # Do not keep history in the browser: otherwise the chart keeps drawing
+                # old "Discharged"/"Charged" values after the server data was fixed/purged.
+                cache: false
                 graph_span: "${back === 0 ? '48h' : '24h'}"
                 span:
                   start: day
