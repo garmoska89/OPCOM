@@ -53,6 +53,10 @@ shell_command:
     --max-discharge-a {{ states("input_number.opcom_battery_max_discharge_a") | float(200) }}
     --min-price {{ states("input_number.opcom_min_price_threshold") | float(0) }}
     --is-discharging {{ states("sensor.opcom_is_discharging") }}
+    --discharge-extra-taxes {{ states("input_number.opcom_discharge_extra_taxes") | float(0) }}
+    --discharge-tva {{ states("input_number.opcom_discharge_tva") | float(0) }}
+    --charge-extra-taxes {{ states("input_number.opcom_charge_extra_taxes") | float(0) }}
+    --charge-tva {{ states("input_number.opcom_charge_tva") | float(0) }}
     --auto-charge {{ states("input_boolean.opcom_auto_charge") }}
     --charge-target-soc {{ states("input_number.opcom_charge_target_soc") | float(80) }}
     --max-charge-current-a {{ states("input_number.opcom_max_charge_current_a") | float(100) }}
@@ -189,6 +193,47 @@ template:
             {% set e = states(en_e) | default('00:00:00') %}
             {{ 'on' if (is_state(sw_e, 'on')
                         and s[:5] < e[:5] and s[:5] <= now_t < e[:5]) else 'off' }}
+          {% endif %}
+
+      # ---- 0/1 history flags (for the chart "Discharged"/"Charged" series) ----
+      # 1 while the inverter is inside its slot, 0 otherwise. Numeric +
+      # state_class so the recorder keeps them; the dashboard reads their
+      # history to draw the slots that were really executed. The sensors
+      # sensor.opcom_is_discharging / sensor.opcom_is_charging are unchanged.
+      - name: "OPCOM Discharged Slot"
+        unique_id: opcom_discharged_slot
+        icon: mdi:battery-arrow-down
+        state_class: measurement
+        state: >-
+          {{ 1 if is_state('sensor.opcom_is_discharging', 'on') else 0 }}
+        attributes:
+          # Price (lei/MWh) while active; while NOT active = today's minimum price
+          # (= chart baseline -> zero-height block). The chart reads the HISTORY
+          # of this attribute: the block runs from the real start to the real
+          # stop. A numeric off value is needed because a lone point followed by
+          # null would draw nothing.
+          price_active: >-
+            {% if is_state('sensor.opcom_is_discharging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}{{ states('sensor.opcom_today_min') | float(0) }}{% endif %}
+
+      - name: "OPCOM Charged Slot"
+        unique_id: opcom_charged_slot
+        icon: mdi:battery-arrow-up
+        state_class: measurement
+        state: >-
+          {{ 1 if is_state('sensor.opcom_is_charging', 'on') else 0 }}
+        attributes:
+          price_active: >-
+            {% if is_state('sensor.opcom_is_charging', 'on') %}{{ states('sensor.opcom_current_price') | float(0) }}{% else %}{{ states('sensor.opcom_today_min') | float(0) }}{% endif %}
+
+      # ---- Label for the chart day selector (< Today >) ----
+      - name: "OPCOM Chart Day Label"
+        unique_id: opcom_chart_day_label
+        icon: mdi:calendar
+        state: >-
+          {% set o = states('input_number.opcom_chart_day_offset') | int(0) %}
+          {% if o == 0 %}Today
+          {% elif o == -1 %}Yesterday
+          {% else %}{{ (now() + timedelta(days=o)).strftime('%a %d %b') }}
           {% endif %}
 
 # ---------------------------------------------------------------------------

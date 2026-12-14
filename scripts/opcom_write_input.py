@@ -35,6 +35,11 @@ def main() -> int:
     parser.add_argument("--max-discharge-a", type=float, required=True)
     parser.add_argument("--min-price", type=float, default=0)
     parser.add_argument("--is-discharging", type=str, default="false")
+    # Extra taxes (RON/kWh) + TVA (%) -- only used for the money estimate
+    parser.add_argument("--discharge-extra-taxes", type=float, default=0.0)
+    parser.add_argument("--discharge-tva", type=float, default=0.0)
+    parser.add_argument("--charge-extra-taxes", type=float, default=0.0)
+    parser.add_argument("--charge-tva", type=float, default=0.0)
     # Charge
     parser.add_argument("--auto-charge", type=str, default="false")
     parser.add_argument("--charge-target-soc", type=float, default=80)
@@ -75,6 +80,10 @@ def main() -> int:
         "max_discharge_a": args.max_discharge_a,
         "min_price": args.min_price,
         "is_discharging": args.is_discharging.lower() in ("true", "on"),
+        "discharge_extra_taxes": args.discharge_extra_taxes,
+        "discharge_tva": args.discharge_tva,
+        "charge_extra_taxes": args.charge_extra_taxes,
+        "charge_tva": args.charge_tva,
         # Charge
         "auto_charge": args.auto_charge.lower() in ("true", "on"),
         "charge_target_soc": args.charge_target_soc,

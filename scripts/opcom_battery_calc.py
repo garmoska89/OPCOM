@@ -167,7 +167,9 @@ def build_price_window(params: dict, price_filter: str = "none",
 
 def build_periods(groups: list[list[dict]], energy_per_slot: float,
                   total_energy_kwh: float,
-                  mode: str = "discharge") -> tuple[list[dict], float, float, list[int]]:
+                  mode: str = "discharge",
+                  extra_taxes: float = 0.0,
+                  tva: float = 0.0) -> tuple[list[dict], float, float, list[int]]:
     """
     Build output periods from grouped intervals.
     Returns (periods_list, total_revenue, total_kwh, intervals_used).
@@ -175,7 +177,12 @@ def build_periods(groups: list[list[dict]], energy_per_slot: float,
     One period per group. No padding to a max_periods count -- the output
     length equals the number of groups. HA stores this as a queue and plays
     through one at a time on Solis slot 1.
+
+    extra_taxes (RON/kWh) and tva (%) only affect the displayed money estimate:
+    money per kWh = (price/1000 + extra_taxes) * (1 + tva/100). They never
+    influence which intervals are selected (that uses the raw spot price).
     """
+    tva_mul = 1.0 + tva / 100.0
     result_periods = []
     total_revenue = 0.0
     total_kwh = 0.0
@@ -223,7 +230,7 @@ def build_periods(groups: list[list[dict]], energy_per_slot: float,
                 break
             slot_energy = min(energy_per_slot, remaining_kwh - slots_filled * energy_per_slot)
             if not e.get("is_gap", False):
-                money += slot_energy * e["price"] / 1000.0
+                money += slot_energy * (e["price"] / 1000.0 + extra_taxes) * tva_mul
             slots_filled += 1
 
         avg_price = (sum(e["price"] for e in real_entries) / len(real_entries)) if real_entries else 0
@@ -305,7 +312,9 @@ def calculate_discharge(params: dict) -> dict:
     # windows in the queue. HA plays them one at a time on Solis slot 1.
 
     periods, revenue, kwh, intervals = build_periods(
-        groups, energy_per_slot, usable_kwh, "discharge"
+        groups, energy_per_slot, usable_kwh, "discharge",
+        extra_taxes=params.get("discharge_extra_taxes", 0.0),
+        tva=params.get("discharge_tva", 0.0),
     )
 
     period_msgs = []
@@ -382,7 +391,9 @@ def calculate_charge(params: dict) -> dict:
     # NO merge_to_n_periods -- same as discharge, keep natural gap-split windows.
 
     periods, cost, kwh, intervals = build_periods(
-        groups, energy_per_slot, needed_kwh, "charge"
+        groups, energy_per_slot, needed_kwh, "charge",
+        extra_taxes=params.get("charge_extra_taxes", 0.0),
+        tva=params.get("charge_tva", 0.0),
     )
 
     period_msgs = []
