@@ -115,12 +115,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await controller.async_start()
     await ledger.async_start()
 
+    from .panel import async_register_panel  # sidebar panel (never raises)
+
+    await async_register_panel(hass)
+
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload OPCOM."""
+    from .panel import async_unregister_panel
+
+    await async_unregister_panel(hass)
     runtime = entry.runtime_data
     await runtime.controller.async_stop()
     await runtime.ledger.async_stop()
