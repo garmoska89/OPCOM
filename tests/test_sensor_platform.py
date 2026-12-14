@@ -63,7 +63,7 @@ class FakeController(DataUpdateCoordinator[dict]):
 
     def price_active(self, side: str):
         active = self.is_discharging if side == "discharge" else self.is_charging
-        return self.prices.current_price if active else self.prices.stats_today.get("min")
+        return self.prices.current_price if active else 0.0  # idle = 0, like the real controller
 
 
 class FakeLedger:
@@ -322,13 +322,13 @@ def test_slot_sensors(setup) -> None:
     dis, chg = setup.sensors["opcom_discharged_slot"], setup.sensors["opcom_charged_slot"]
     assert dis.native_value == 0 and chg.native_value == 0
     assert dis.state_class == SensorStateClass.MEASUREMENT
-    # inactive -> today's min price
-    assert dis.extra_state_attributes == {"price_active": 100.0}
+    # inactive -> 0 (an idle value above the axis origin would draw a block)
+    assert dis.extra_state_attributes == {"price_active": 0}
     setup.controller.is_discharging = True
     assert dis.native_value == 1
     assert dis.extra_state_attributes == {"price_active": 123.456}
     assert chg.native_value == 0
-    assert chg.extra_state_attributes == {"price_active": 100.0}
+    assert chg.extra_state_attributes == {"price_active": 0}
     setup.controller.is_charging = True
     assert chg.native_value == 1
 

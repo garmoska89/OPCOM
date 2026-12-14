@@ -717,7 +717,7 @@ async def test_schedule_notification_gated_by_setting(setup):
 
 async def test_price_active_attribute_helper(setup):
     s, f = setup, setup.fake
-    assert s.ctrl.price_active("discharge") == 100.0  # not active -> today min
+    assert s.ctrl.price_active("discharge") == 0.0  # idle -> 0 (a chart area fills from the axis origin)
     s.freezer.move_to(local(18, 30))
     f.set_slot("discharge", "on", "18:00:00", "19:00:00")
     assert s.ctrl.price_active("discharge") == 900.0

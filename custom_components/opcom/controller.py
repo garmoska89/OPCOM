@@ -189,11 +189,14 @@ class OpcomController(DataUpdateCoordinator[dict]):
         return self._window_active("charge")
 
     def price_active(self, side: str) -> float | None:
-        """Chart attribute: current price (lei/MWh) while active else today's min."""
+        """Chart attribute: current price (lei/MWh) while active, else 0.
+
+        Idle MUST be 0 (not today's minimum): a chart area is filled from the axis
+        origin, so any other idle value draws a block while nothing is running.
+        """
         if self._window_active(side):
             return getattr(self.prices, "current_price", None)
-        stats = getattr(self.prices, "stats_today", None) or {}
-        return stats.get("min")
+        return 0.0
 
     # ------------------------------------------------------------------
     # lifecycle
