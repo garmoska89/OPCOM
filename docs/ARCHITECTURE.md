@@ -50,3 +50,37 @@ Money: sensors `opcom_battery_{export,import}_today`, `opcom_battery_{revenue,co
 5. `total_increasing` on monthly money; use `total` + `last_reset`.
 6. Live "today" money used the daily average price; use per-slot price.
 7. Cycle string repeated start for both ends.
+
+## HA-layer contracts (all workers MUST follow; files already written: const.py, models.py, settings.py, runtime.py, prices.py, optimizer.py, money.py)
+
+Pure-module APIs (read the files for exact signatures): `prices.py` (parse_feed, slot_starts, price_at, day_stats, rotate_and_latch,
+to_apex_series, classify_feed), `optimizer.py` (compute_schedule(today_prices, tomorrow_prices, now, cycle_start, tz, Params) -> dict, clear_side_result),
+`money.py` (Taxes, SlotIntegrator, record_slot, day_report, month_report, live_today_money, prune_ledger, local_day_key).
+
+### `OpcomSettings` (settings.py) - already written
+`settings.get(key)`, `await settings.async_set(key, value)`, `settings.async_add_listener(cb(key, old, new)) -> unsub`, `SETTINGS`/`SETTING_BY_KEY`/`TAX_KEYS`.
+Keys: battery_capacity_ah, battery_min_soc, battery_max_discharge_a, min_price_threshold, discharge_extra_taxes, discharge_tva, charge_target_soc,
+max_charge_current_a, max_charge_price, charge_extra_taxes, charge_tva, recalc_interval_min, fetch_interval_min, chart_day_offset (numbers, float),
+cycle_start_time (datetime.time), auto_discharge, auto_charge, notifications (bool).
+
+### `OpcomPriceCoordinator` (coordinator.py) - DataUpdateCoordinator[PriceData]
+`__init__(hass, entry, settings, session=None)`; `async_load()` (restore PriceData days from Store); `async_force_fetch()` (Fetch Now, bypasses gating);
+`data: PriceData` (models.PriceData: today, tomorrow: PriceDay|None, last_status, last_fetch_ts, last_success_ts, feed_date, fetching);
+properties: `current_price` (lei/MWh|None), `current_price_kwh`, `tomorrow_available: bool`. Pushes updates at every 15-min boundary.
+Fires events EVENT_FETCH_STARTED/COMPLETED. update_interval follows settings fetch_interval_min; skip HTTP when tomorrow already latched (status SKIPPED_HAVE_TOMORROW)
+except Fetch Now. Network via aiohttp `async_get_clientsession`, retries, never raises on transient failure (keeps previous data, status NETWORK_DOWN etc).
+
+### `OpcomController` (controller.py) - DataUpdateCoordinator[dict]
+`__init__(hass, entry, settings, prices)`. `data` = schedule dict with SAME schema as optimizer.compute_schedule output (+ "is_discharging","is_charging" bools).
+`async_recalculate()` (build Params from settings + inverter states, compute, apply to inverter, push update), `inverter_entity(role) -> str|None` (const.INVERTER_ENTITIES,
+device from entry.data[CONF_DEVICE]), `is_discharging`, `is_charging`, `battery_soc`, `battery_voltage`. Implements apply/wipe/safety/grace exactly per docs/legacy_schedule_spec.md.
+
+### `OpcomLedger` (ledger.py)
+`__init__(hass, entry, settings, prices)`, `async_load()`, `async_start()`/`async_stop()`; subscribes to the configured grid power entities
+(entry.data[CONF_GRID_POWER_ENTITIES], summed; CONF_INVERT_GRID_SIGN), feeds money.SlotIntegrator, records closed slots with price from prices coordinator, persists via Store.
+Read API: `day_report(day: date)`, `month_report(ym: str)`, `today_live() -> (revenue,cost,profit)`, `today_energy() -> (export_kwh, import_kwh)`, `selected_day` (date) + `async_set_selected_day(date)`, `async_backfill(days)` (recorder, optional/best-effort). Listener API: `async_add_listener(cb)`.
+
+### Platforms
+All entities: `_attr_has_entity_name = False`, explicit `_attr_name = "OPCOM <Thing>"`, `unique_id` = legacy unique_id where listed in docs/ARCHITECTURE.md entity map,
+else `f"{entry.entry_id}_{key}"`-style stable string; one `DeviceInfo(identifiers={(DOMAIN, entry.entry_id)}, name="OPCOM", manufacturer=MANUFACTURER)`.
+Entities read `entry.runtime_data` (runtime.OpcomRuntime). Use CoordinatorEntity or dispatcher/listener callbacks; RestoreEntity only where state is not in a Store.
