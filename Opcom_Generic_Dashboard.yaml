@@ -215,6 +215,10 @@ views:
                     name: Max Discharge (A)
                   - entity: input_number.opcom_min_price_threshold
                     name: Min Price to Discharge (lei/MWh)
+                  - entity: input_number.opcom_discharge_extra_taxes
+                    name: Discharge Extra Taxes (RON/kWh)
+                  - entity: input_number.opcom_discharge_tva
+                    name: Discharge TVA (%)
                   - type: section
                     label: Charge
                   - entity: input_number.opcom_charge_target_soc
@@ -223,6 +227,10 @@ views:
                     name: Max Charge Current (A)
                   - entity: input_number.opcom_max_charge_price
                     name: Max Price to Charge (lei/MWh)
+                  - entity: input_number.opcom_charge_extra_taxes
+                    name: Charge Extra Taxes (RON/kWh)
+                  - entity: input_number.opcom_charge_tva
+                    name: Charge TVA (%)
                   - type: section
                     label: Common
                   - entity: input_datetime.opcom_cycle_start_time
@@ -328,10 +336,66 @@ views:
               max-width: 100% !important;
             }
         cards:
+          - type: horizontal-stack
+            cards:
+              - type: markdown
+                content: >-
+                  ## OPCOM Electricity Prices (PZU 15-min) <small>&mdash; {{ states('sensor.opcom_chart_day_label') }}</small>
+                card_mod:
+                  style: |
+                    :host { flex: 0 0 auto !important; }
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                      padding: 8px 0 0 16px;
+                    }
+                    ha-markdown { padding: 0 !important; }
+              - type: entities
+                show_header_toggle: false
+                card_mod:
+                  style: |
+                    :host { flex: 0 0 auto !important; }
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                      padding: 0;
+                      --mdc-icon-size: 28px;
+                    }
+                    #states { padding: 0 !important; }
+                    .card-content { padding: 0 !important; }
+                entities:
+                  - type: buttons
+                    entities:
+                      - entity: input_number.opcom_chart_day_offset
+                        name: ' '
+                        icon: mdi:chevron-left
+                        tap_action:
+                          action: call-service
+                          service: input_number.decrement
+                          target:
+                            entity_id: input_number.opcom_chart_day_offset
+                      - entity: input_number.opcom_chart_day_offset
+                        name: Today
+                        icon: mdi:circle-small
+                        tap_action:
+                          action: call-service
+                          service: input_number.set_value
+                          service_data:
+                            value: 0
+                          target:
+                            entity_id: input_number.opcom_chart_day_offset
+                      - entity: input_number.opcom_chart_day_offset
+                        name: ' '
+                        icon: mdi:chevron-right
+                        tap_action:
+                          action: call-service
+                          service: input_number.increment
+                          target:
+                            entity_id: input_number.opcom_chart_day_offset
           - type: markdown
             content: >-
-              ## OPCOM Electricity Prices (PZU 15-min)
-
               <span style="font-size:1.8em;font-weight:bold">{{
               states('sensor.opcom_current_price_kwh') }}</span> <span
               style="font-size:0.9em">lei/kWh</span> &emsp; <font
@@ -360,420 +424,320 @@ views:
                 ha-markdown {
                   padding: 0 !important;
                 }
-          - type: custom:apexcharts-card
-            card_mod:
-              style: |
-                ha-card {
-                  box-shadow: none;
-                  border: none;
-                  background: none;
-                }
-            header:
-              show: false
-            graph_span: 48h
-            span:
-              start: day
-            now:
-              show: true
-              label: Now
-              color: red
-            yaxis:
-              - id: price
-                decimals: 0
+          - type: custom:config-template-card
+            entities:
+              - input_number.opcom_chart_day_offset
+            variables:
+              back: >-
+                Math.abs(Math.round(Number((states['input_number.opcom_chart_day_offset']
+                || {}).state) || 0))
+            card:
+                type: custom:apexcharts-card
+                card_mod:
+                  style: |
+                    ha-card {
+                      box-shadow: none;
+                      border: none;
+                      background: none;
+                    }
+                header:
+                  show: false
+                graph_span: "${back === 0 ? '48h' : '24h'}"
+                span:
+                  start: day
+                  offset: "${'-' + back + 'd'}"
+                now:
+                  show: true
+                  label: Now
+                  color: red
+                yaxis:
+                  - id: price
+                    decimals: 0
+                    apex_config:
+                      title:
+                        text: lei/MWh
                 apex_config:
-                  title:
-                    text: lei/MWh
-            apex_config:
-              chart:
-                height: 350
-              stroke:
-                curve: stepline
-              tooltip:
-                x:
-                  format: dd MMM HH:mm
-              legend:
-                show: true
-            series:
-              - entity: sensor.opcom_prices
-                name: Today
-                yaxis_id: price
-                color: '#2196F3'
-                stroke_width: 2
-                type: area
-                opacity: 0.1
-                show:
-                  legend_value: false
-                data_generator: >
-                  const today = entity.attributes.today_date;
-
-                  let prices = entity.attributes.today_prices;
-
-                  if (typeof prices === 'string') {
-                    try { prices = JSON.parse(prices); } catch(e) { return []; }
-                  }
-
-                  if (!prices || !Array.isArray(prices) || prices.length === 0)
-                  return [];
-
-                  const data = prices.map((price, i) => {
-                    const h = Math.floor(i / 4);
-                    const m = (i % 4) * 15;
-                    const ts = new Date(today + 'T' + String(h).padStart(2,'0') + ':' +
-                               String(m).padStart(2,'0') + ':00').getTime();
-                    return [ts, price];
-                  });
-
-                  // Extend last interval (23:45) to midnight, then cut
-
-                  const lastPrice = prices[prices.length - 1];
-
-                  data.push([new Date(today + 'T23:59:59').getTime(),
-                  lastPrice]);
-
-                  data.push([new Date(today + 'T23:59:59').getTime() + 1,
-                  null]);
-
-                  return data;
-              - entity: sensor.opcom_prices
-                name: Tomorrow
-                yaxis_id: price
-                color: '#FF9800'
-                stroke_width: 2
-                type: area
-                opacity: 0.1
-                show:
-                  legend_value: false
-                data_generator: >
-                  const tomorrow = entity.attributes.tomorrow_date;
-
-                  let prices = entity.attributes.tomorrow_prices;
-
-                  if (typeof prices === 'string') {
-                    try { prices = JSON.parse(prices); } catch(e) { return []; }
-                  }
-
-                  if (!prices || !Array.isArray(prices) || prices.length === 0)
-                  return [];
-
-                  return prices.map((price, i) => {
-                    const h = Math.floor(i / 4);
-                    const m = (i % 4) * 15;
-                    const ts = new Date(tomorrow + 'T' + String(h).padStart(2,'0') + ':' +
-                               String(m).padStart(2,'0') + ':00').getTime();
-                    return [ts, price];
-                  });
-              - entity: sensor.opcom_schedule
-                name: Discharge
-                yaxis_id: price
-                color: '#4CAF50'
-                stroke_width: 1
-                type: area
-                opacity: 0.35
-                curve: stepline
-                show:
-                  legend_value: false
-                data_generator: >
-                  const schedule = entity.attributes;
-
-                  const autoOn =
-                  hass.states['input_boolean.opcom_auto_discharge']?.state ===
-                  'on';
-
-                  if (!autoOn || !schedule || !schedule.discharge ||
-                  schedule.discharge.status !== 'ok') return [];
-
-                  const periods = schedule.discharge.periods || [];
+                  chart:
+                    height: 350
+                  stroke:
+                    curve: stepline
+                  tooltip:
+                    x:
+                      format: dd MMM HH:mm
+                  legend:
+                    show: true
+                series:
+                  - entity: sensor.opcom_current_price
+                    name: Price
+                    yaxis_id: price
+                    color: '#2196F3'
+                    stroke_width: 2
+                    type: area
+                    opacity: 0.1
+                    curve: stepline
+                    show:
+                      legend_value: false
+                      in_chart: "${back !== 0}"
+                  - entity: sensor.opcom_prices
+                    name: Today
+                    yaxis_id: price
+                    color: '#2196F3'
+                    stroke_width: 2
+                    type: area
+                    opacity: 0.1
+                    show:
+                      legend_value: false
+                    data_generator: >
+                      if (Number(hass.states['input_number.opcom_chart_day_offset']?.state) < 0) return [];
+
+                      const today = entity.attributes.today_date;
+
+                      let prices = entity.attributes.today_prices;
+
+                      if (typeof prices === 'string') {
+                        try { prices = JSON.parse(prices); } catch(e) { return []; }
+                      }
+
+                      if (!prices || !Array.isArray(prices) || prices.length === 0)
+                      return [];
+
+                      const data = prices.map((price, i) => {
+                        const h = Math.floor(i / 4);
+                        const m = (i % 4) * 15;
+                        const ts = new Date(today + 'T' + String(h).padStart(2,'0') + ':' +
+                                   String(m).padStart(2,'0') + ':00').getTime();
+                        return [ts, price];
+                      });
+
+                      // Extend last interval (23:45) to midnight, then cut
+
+                      const lastPrice = prices[prices.length - 1];
+
+                      data.push([new Date(today + 'T23:59:59').getTime(),
+                      lastPrice]);
+
+                      data.push([new Date(today + 'T23:59:59').getTime() + 1,
+                      null]);
+
+                      return data;
+                  - entity: sensor.opcom_prices
+                    name: Tomorrow
+                    yaxis_id: price
+                    color: '#FF9800'
+                    stroke_width: 2
+                    type: area
+                    opacity: 0.1
+                    show:
+                      legend_value: false
+                    data_generator: >
+                      if (Number(hass.states['input_number.opcom_chart_day_offset']?.state) < 0) return [];
+
+                      const tomorrow = entity.attributes.tomorrow_date;
+
+                      let prices = entity.attributes.tomorrow_prices;
+
+                      if (typeof prices === 'string') {
+                        try { prices = JSON.parse(prices); } catch(e) { return []; }
+                      }
+
+                      if (!prices || !Array.isArray(prices) || prices.length === 0)
+                      return [];
+
+                      return prices.map((price, i) => {
+                        const h = Math.floor(i / 4);
+                        const m = (i % 4) * 15;
+                        const ts = new Date(tomorrow + 'T' + String(h).padStart(2,'0') + ':' +
+                                   String(m).padStart(2,'0') + ':00').getTime();
+                        return [ts, price];
+                      });
+                  - entity: sensor.opcom_schedule
+                    name: Discharge
+                    yaxis_id: price
+                    color: '#4CAF50'
+                    stroke_width: 1
+                    type: area
+                    opacity: 0.35
+                    curve: stepline
+                    show:
+                      legend_value: false
+                    data_generator: >
+                      if (Number(hass.states['input_number.opcom_chart_day_offset']?.state) < 0) return [];
+
+                      const schedule = entity.attributes;
+
+                      const autoOn =
+                      hass.states['input_boolean.opcom_auto_discharge']?.state ===
+                      'on';
+
+                      if (!autoOn || !schedule || !schedule.discharge ||
+                      schedule.discharge.status !== 'ok') return [];
+
+                      const periods = schedule.discharge.periods || [];
+
+                      const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                      if (!pricesEntity) return [];
+
+                      const todayDate = pricesEntity.attributes.today_date || '';
+
+                      const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                      '';
+
+                      let todayPrices = pricesEntity.attributes.today_prices;
+
+                      let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                      if (typeof todayPrices === 'string') { try { todayPrices =
+                      JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                      if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                      = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                      []; } }
+
+                      if (!todayPrices) todayPrices = [];
+
+                      if (!tomorrowPrices) tomorrowPrices = [];
 
-                  const pricesEntity = hass.states['sensor.opcom_prices'];
-
-                  if (!pricesEntity) return [];
-
-                  const todayDate = pricesEntity.attributes.today_date || '';
-
-                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
-                  '';
-
-                  let todayPrices = pricesEntity.attributes.today_prices;
-
-                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
-
-                  if (typeof todayPrices === 'string') { try { todayPrices =
-                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
-
-                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
-                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
-                  []; } }
-
-                  if (!todayPrices) todayPrices = [];
-
-                  if (!tomorrowPrices) tomorrowPrices = [];
-
-                  const now = Date.now();
-
-                  const data = [];
-
-                  for (const period of periods) {
-                    if (!period.enabled || !period.start || !period.end) continue;
-                    const [sh, sm] = period.start.split(':').map(Number);
-                    const [eh, em] = period.end.split(':').map(Number);
-                    const startIdx = sh * 4 + Math.floor(sm / 15);
-                    const endIdx = eh * 4 + Math.floor(em / 15);
-                    const day = period.day || 'today';
-                    const isTomorrow = day.includes('tomorrow');
-                    const date = isTomorrow ? tomorrowDate : todayDate;
-                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
-                    if (!date || !prices || prices.length === 0) continue;
-                    let hasData = false;
-                    for (let i = startIdx; i < endIdx && i < 96; i++) {
-                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
-                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
-                      const slotEnd = ts + 15 * 60 * 1000;
-                      if (slotEnd <= now) continue;
-                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
-                      data.push([ts, prices[i] || 0]);
-                    }
-                    if (hasData) {
-                      const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
-                      if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
-                      data.push([Math.max(endTs, now) + 1, null]);
-                    }
-                  }
-
-                  return data;
-              - entity: sensor.opcom_schedule
-                name: Discharged
-                yaxis_id: price
-                color: '#2E7D32'
-                stroke_width: 2
-                type: area
-                opacity: 0.5
-                curve: stepline
-                show:
-                  legend_value: false
-                data_generator: >
-                  const schedule = entity.attributes;
-
-                  const autoOn =
-                  hass.states['input_boolean.opcom_auto_discharge']?.state ===
-                  'on';
-
-                  if (!autoOn || !schedule || !schedule.discharge ||
-                  schedule.discharge.status !== 'ok') return [];
-
-                  const periods = schedule.discharge.periods || [];
-
-                  const pricesEntity = hass.states['sensor.opcom_prices'];
-
-                  if (!pricesEntity) return [];
-
-                  const todayDate = pricesEntity.attributes.today_date || '';
-
-                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
-                  '';
-
-                  let todayPrices = pricesEntity.attributes.today_prices;
-
-                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
-
-                  if (typeof todayPrices === 'string') { try { todayPrices =
-                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
-
-                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
-                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
-                  []; } }
-
-                  if (!todayPrices) todayPrices = [];
-
-                  if (!tomorrowPrices) tomorrowPrices = [];
-
-                  const now = Date.now();
-
-                  const data = [];
-
-                  for (const period of periods) {
-                    if (!period.enabled || !period.start || !period.end) continue;
-                    const [sh, sm] = period.start.split(':').map(Number);
-                    const [eh, em] = period.end.split(':').map(Number);
-                    const startIdx = sh * 4 + Math.floor(sm / 15);
-                    const endIdx = eh * 4 + Math.floor(em / 15);
-                    const day = period.day || 'today';
-                    const isTomorrow = day.includes('tomorrow');
-                    const date = isTomorrow ? tomorrowDate : todayDate;
-                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
-                    if (!date || !prices || prices.length === 0) continue;
-                    let hasData = false;
-                    for (let i = startIdx; i < endIdx && i < 96; i++) {
-                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
-                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
-                      const slotEnd = ts + 15 * 60 * 1000;
-                      if (slotEnd > now) continue;
-                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
-                      data.push([ts, prices[i] || 0]);
-                    }
-                    if (hasData) {
-                      const lastPastSlotEnd = Math.min(new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime(), now);
-                      data.push([lastPastSlotEnd, data[data.length - 1][1]]);
-                      data.push([lastPastSlotEnd + 1, null]);
-                    }
-                  }
-
-                  return data;
-              - entity: sensor.opcom_schedule
-                name: Charge
-                yaxis_id: price
-                color: '#9C27B0'
-                stroke_width: 1
-                type: area
-                opacity: 0.35
-                curve: stepline
-                show:
-                  legend_value: false
-                data_generator: >
-                  const schedule = entity.attributes;
-
-                  const autoOn =
-                  hass.states['input_boolean.opcom_auto_charge']?.state ===
-                  'on';
-
-                  if (!autoOn || !schedule || !schedule.charge ||
-                  schedule.charge.status !== 'ok') return [];
-
-                  const periods = schedule.charge.periods || [];
-
-                  const pricesEntity = hass.states['sensor.opcom_prices'];
-
-                  if (!pricesEntity) return [];
-
-                  const todayDate = pricesEntity.attributes.today_date || '';
-
-                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
-                  '';
-
-                  let todayPrices = pricesEntity.attributes.today_prices;
-
-                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
-
-                  if (typeof todayPrices === 'string') { try { todayPrices =
-                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
-
-                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
-                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
-                  []; } }
-
-                  if (!todayPrices) todayPrices = [];
-
-                  if (!tomorrowPrices) tomorrowPrices = [];
-
-                  const now = Date.now();
-
-                  const data = [];
-
-                  for (const period of periods) {
-                    if (!period.enabled || !period.start || !period.end) continue;
-                    const [sh, sm] = period.start.split(':').map(Number);
-                    const [eh, em] = period.end.split(':').map(Number);
-                    const startIdx = sh * 4 + Math.floor(sm / 15);
-                    const endIdx = eh * 4 + Math.floor(em / 15);
-                    const day = period.day || 'today';
-                    const isTomorrow = day.includes('tomorrow');
-                    const date = isTomorrow ? tomorrowDate : todayDate;
-                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
-                    if (!date || !prices || prices.length === 0) continue;
-                    let hasData = false;
-                    for (let i = startIdx; i < endIdx && i < 96; i++) {
-                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
-                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
-                      const slotEnd = ts + 15 * 60 * 1000;
-                      if (slotEnd <= now) continue;
-                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
-                      data.push([ts, prices[i] || 0]);
-                    }
-                    if (hasData) {
-                      const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
-                      if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
-                      data.push([Math.max(endTs, now) + 1, null]);
-                    }
-                  }
-
-                  return data;
-              - entity: sensor.opcom_schedule
-                name: Charged
-                yaxis_id: price
-                color: '#6A1B9A'
-                stroke_width: 2
-                type: area
-                opacity: 0.5
-                curve: stepline
-                show:
-                  legend_value: false
-                data_generator: >
-                  const schedule = entity.attributes;
-
-                  const autoOn =
-                  hass.states['input_boolean.opcom_auto_charge']?.state ===
-                  'on';
-
-                  if (!autoOn || !schedule || !schedule.charge ||
-                  schedule.charge.status !== 'ok') return [];
-
-                  const periods = schedule.charge.periods || [];
-
-                  const pricesEntity = hass.states['sensor.opcom_prices'];
-
-                  if (!pricesEntity) return [];
-
-                  const todayDate = pricesEntity.attributes.today_date || '';
-
-                  const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
-                  '';
-
-                  let todayPrices = pricesEntity.attributes.today_prices;
-
-                  let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
-
-                  if (typeof todayPrices === 'string') { try { todayPrices =
-                  JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
-
-                  if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
-                  = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
-                  []; } }
-
-                  if (!todayPrices) todayPrices = [];
-
-                  if (!tomorrowPrices) tomorrowPrices = [];
-
-                  const now = Date.now();
-
-                  const data = [];
-
-                  for (const period of periods) {
-                    if (!period.enabled || !period.start || !period.end) continue;
-                    const [sh, sm] = period.start.split(':').map(Number);
-                    const [eh, em] = period.end.split(':').map(Number);
-                    const startIdx = sh * 4 + Math.floor(sm / 15);
-                    const endIdx = eh * 4 + Math.floor(em / 15);
-                    const day = period.day || 'today';
-                    const isTomorrow = day.includes('tomorrow');
-                    const date = isTomorrow ? tomorrowDate : todayDate;
-                    const prices = isTomorrow ? tomorrowPrices : todayPrices;
-                    if (!date || !prices || prices.length === 0) continue;
-                    let hasData = false;
-                    for (let i = startIdx; i < endIdx && i < 96; i++) {
-                      const h = Math.floor(i / 4); const m = (i % 4) * 15;
-                      const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
-                      const slotEnd = ts + 15 * 60 * 1000;
-                      if (slotEnd > now) continue;
-                      if (!hasData) { data.push([ts - 1, null]); hasData = true; }
-                      data.push([ts, prices[i] || 0]);
-                    }
-                    if (hasData) {
-                      const lastPastSlotEnd = Math.min(new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime(), now);
-                      data.push([lastPastSlotEnd, data[data.length - 1][1]]);
-                      data.push([lastPastSlotEnd + 1, null]);
-                    }
-                  }
-
-                  return data;
+                      const now = Date.now();
+
+                      const data = [];
+
+                      for (const period of periods) {
+                        if (!period.enabled || !period.start || !period.end) continue;
+                        const [sh, sm] = period.start.split(':').map(Number);
+                        const [eh, em] = period.end.split(':').map(Number);
+                        const startIdx = sh * 4 + Math.floor(sm / 15);
+                        const endIdx = eh * 4 + Math.floor(em / 15);
+                        const day = period.day || 'today';
+                        const isTomorrow = day.includes('tomorrow');
+                        const date = isTomorrow ? tomorrowDate : todayDate;
+                        const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                        if (!date || !prices || prices.length === 0) continue;
+                        let hasData = false;
+                        for (let i = startIdx; i < endIdx && i < 96; i++) {
+                          const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                          const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                          const slotEnd = ts + 15 * 60 * 1000;
+                          if (slotEnd <= now) continue;
+                          if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                          data.push([ts, prices[i] || 0]);
+                        }
+                        if (hasData) {
+                          const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
+                          if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
+                          data.push([Math.max(endTs, now) + 1, null]);
+                        }
+                      }
+
+                      return data;
+                  - entity: sensor.opcom_discharged_slot
+                    attribute: price_active
+                    extend_to: now
+                    name: Discharged
+                    yaxis_id: price
+                    color: '#2E7D32'
+                    stroke_width: 0
+                    type: area
+                    opacity: 1
+                    curve: stepline
+                    show:
+                      legend_value: false
+                    transform: >-
+                      return (x === null || x === undefined || isNaN(Number(x))) ? null : Number(x);
+                  - entity: sensor.opcom_schedule
+                    name: Charge
+                    yaxis_id: price
+                    color: '#9C27B0'
+                    stroke_width: 1
+                    type: area
+                    opacity: 0.35
+                    curve: stepline
+                    show:
+                      legend_value: false
+                    data_generator: >
+                      if (Number(hass.states['input_number.opcom_chart_day_offset']?.state) < 0) return [];
+
+                      const schedule = entity.attributes;
+
+                      const autoOn =
+                      hass.states['input_boolean.opcom_auto_charge']?.state ===
+                      'on';
+
+                      if (!autoOn || !schedule || !schedule.charge ||
+                      schedule.charge.status !== 'ok') return [];
+
+                      const periods = schedule.charge.periods || [];
+
+                      const pricesEntity = hass.states['sensor.opcom_prices'];
+
+                      if (!pricesEntity) return [];
+
+                      const todayDate = pricesEntity.attributes.today_date || '';
+
+                      const tomorrowDate = pricesEntity.attributes.tomorrow_date ||
+                      '';
+
+                      let todayPrices = pricesEntity.attributes.today_prices;
+
+                      let tomorrowPrices = pricesEntity.attributes.tomorrow_prices;
+
+                      if (typeof todayPrices === 'string') { try { todayPrices =
+                      JSON.parse(todayPrices); } catch(e) { todayPrices = []; } }
+
+                      if (typeof tomorrowPrices === 'string') { try { tomorrowPrices
+                      = JSON.parse(tomorrowPrices); } catch(e) { tomorrowPrices =
+                      []; } }
+
+                      if (!todayPrices) todayPrices = [];
+
+                      if (!tomorrowPrices) tomorrowPrices = [];
+
+                      const now = Date.now();
+
+                      const data = [];
+
+                      for (const period of periods) {
+                        if (!period.enabled || !period.start || !period.end) continue;
+                        const [sh, sm] = period.start.split(':').map(Number);
+                        const [eh, em] = period.end.split(':').map(Number);
+                        const startIdx = sh * 4 + Math.floor(sm / 15);
+                        const endIdx = eh * 4 + Math.floor(em / 15);
+                        const day = period.day || 'today';
+                        const isTomorrow = day.includes('tomorrow');
+                        const date = isTomorrow ? tomorrowDate : todayDate;
+                        const prices = isTomorrow ? tomorrowPrices : todayPrices;
+                        if (!date || !prices || prices.length === 0) continue;
+                        let hasData = false;
+                        for (let i = startIdx; i < endIdx && i < 96; i++) {
+                          const h = Math.floor(i / 4); const m = (i % 4) * 15;
+                          const ts = new Date(date + 'T' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':00').getTime();
+                          const slotEnd = ts + 15 * 60 * 1000;
+                          if (slotEnd <= now) continue;
+                          if (!hasData) { data.push([ts - 1, null]); hasData = true; }
+                          data.push([ts, prices[i] || 0]);
+                        }
+                        if (hasData) {
+                          const endTs = new Date(date + 'T' + String(eh).padStart(2,'0') + ':' + String(em).padStart(2,'0') + ':00').getTime();
+                          if (endTs > now) { data.push([endTs, prices[Math.min(endIdx - 1, 95)] || 0]); }
+                          data.push([Math.max(endTs, now) + 1, null]);
+                        }
+                      }
+
+                      return data;
+                  - entity: sensor.opcom_charged_slot
+                    attribute: price_active
+                    extend_to: now
+                    name: Charged
+                    yaxis_id: price
+                    color: '#6A1B9A'
+                    stroke_width: 0
+                    type: area
+                    opacity: 1
+                    curve: stepline
+                    show:
+                      legend_value: false
+                    transform: >-
+                      return (x === null || x === undefined || isNaN(Number(x))) ? null : Number(x);
   - cards:
       - type: conditional
         conditions:

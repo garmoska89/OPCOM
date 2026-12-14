@@ -6,6 +6,11 @@
 #      master + slave grid power)
 #    - Revenue / Cost / Net RON (each slot's energy x OPCOM price at slot start)
 #
+#  Extra taxes / TVA (input_number.opcom_{charge,discharge}_{extra_taxes,tva},
+#  defined in opcom_battery_config.yaml): effective price per kWh =
+#  (spot + extra_taxes RON) * (1 + TVA%). Charge side -> import cost,
+#  discharge side -> export revenue. Default 0 = no change.
+#
 #  Pattern matches the existing opcom_* packages: shell_command runs a plain
 #  Python script (packages/opcom/scripts/opcom_gross_money_calc.py) which
 #  writes /config/packages/opcom/scripts/opcom_gross_money.json; a
@@ -42,6 +47,10 @@ shell_command:
     python3 /config/packages/opcom/scripts/opcom_gross_money_calc.py
     /config/packages/opcom/scripts/opcom_gross_money_input.json
     {{ day }}
+    --charge-extra {{ states("input_number.opcom_charge_extra_taxes") | float(0) }}
+    --charge-tva {{ states("input_number.opcom_charge_tva") | float(0) }}
+    --discharge-extra {{ states("input_number.opcom_discharge_extra_taxes") | float(0) }}
+    --discharge-tva {{ states("input_number.opcom_discharge_tva") | float(0) }}
 
   # FORCE full rebuild: --rebuild-cache flag makes the Python ignore cache
   # AND overwrite every day's cache file for the whole month of {{ day }}.
@@ -51,6 +60,10 @@ shell_command:
     /config/packages/opcom/scripts/opcom_gross_money_input.json
     {{ day }}
     --rebuild-cache
+    --charge-extra {{ states("input_number.opcom_charge_extra_taxes") | float(0) }}
+    --charge-tva {{ states("input_number.opcom_charge_tva") | float(0) }}
+    --discharge-extra {{ states("input_number.opcom_discharge_extra_taxes") | float(0) }}
+    --discharge-tva {{ states("input_number.opcom_discharge_tva") | float(0) }}
 
   # Delete all cache files for a given YYYY-MM (e.g. 2026-09). Safe to run
   # even if folder is empty. Errors ignored (folder may not exist yet).
@@ -330,6 +343,20 @@ automation:
              == (now() - timedelta(days=1)).strftime('%Y-%m-%d') }}
     action:
       - service: script.opcom_gross_money_set_today
+
+  # Recompute when any extra-tax / TVA input changes.
+  - id: opcom_gross_money_on_tax_change
+    alias: "OPCOM Gross Money - Recompute on tax change"
+    mode: restart
+    trigger:
+      - platform: state
+        entity_id:
+          - input_number.opcom_charge_extra_taxes
+          - input_number.opcom_charge_tva
+          - input_number.opcom_discharge_extra_taxes
+          - input_number.opcom_discharge_tva
+    action:
+      - service: script.opcom_gross_money_recalculate
 
   # Auto-refresh: every 5 min, if the picker is set to today, recompute.
   # Past days don't need refreshing.

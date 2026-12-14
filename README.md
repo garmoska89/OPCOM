@@ -368,8 +368,8 @@ in the Helpers UI or via the Configuration dashboard card.
 | `sensor.opcom_grid_import_energy` | kWh | Cumulative energy imported (Riemann sum integration) |
 | `sensor.opcom_battery_export_today` | kWh | Daily export total (utility meter, resets midnight) |
 | `sensor.opcom_battery_import_today` | kWh | Daily import total (utility meter, resets midnight) |
-| `sensor.opcom_battery_revenue_today` | lei | Daily discharge revenue estimate (export kWh * avg price) |
-| `sensor.opcom_battery_cost_today` | lei | Daily charge cost estimate (import kWh * avg price) |
+| `sensor.opcom_battery_revenue_today` | lei | Daily discharge revenue estimate ((export kWh * avg price + extra taxes) * (1 + TVA)) |
+| `sensor.opcom_battery_cost_today` | lei | Daily charge cost estimate ((import kWh * avg price + extra taxes) * (1 + TVA)) |
 | `sensor.opcom_battery_profit_today` | lei | Daily net profit (revenue - cost) |
 
 ### Configurable Helpers

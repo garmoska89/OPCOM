@@ -99,6 +99,22 @@ The dashboard card has:
 - Money tiles: Revenue / Cost / **NET** (RON)
 - Info: report day, slots missing (0/96 = perfect), last generated at, calculating indicator
 
+## Extra taxes and TVA
+
+Four inputs on the dashboard (Discharge / Charge sections) add taxes to the
+money report. Default `0` = nothing added.
+
+| Input | Applies to |
+|-------|-----------|
+| `input_number.opcom_charge_extra_taxes` (RON/kWh), `opcom_charge_tva` (%) | Import **cost** |
+| `input_number.opcom_discharge_extra_taxes` (RON/kWh), `opcom_discharge_tva` (%) | Export **revenue** |
+
+Formula per kWh: `(spot price + extra taxes) x (1 + TVA/100)`.
+Example: spot 1.00, extra 0.75, TVA 19% -> (1.00 + 0.75) x 1.19 = 2.0825 RON/kWh.
+Taxes are applied on top of the cached raw totals, so changing them needs no
+cache rebuild; the report recalculates automatically. The charge/discharge
+optimizer thresholds are not affected.
+
 ## Configuration (input.json)
 
 | Key | Meaning | Default |

@@ -4,6 +4,16 @@
 # =============================================================================
 #  Usage:
 #      python3 opcom_gross_money_calc.py <input.json> [YYYY-MM-DD] [--rebuild-cache]
+#          [--charge-extra X] [--charge-tva P] [--discharge-extra X] [--discharge-tva P]
+#
+#  Extra taxes / TVA (all default 0 = nothing added):
+#    Per kWh the effective price becomes (spot + extra_taxes) * (1 + tva/100).
+#      --charge-*     -> applied to IMPORTED energy (cost)
+#      --discharge-*  -> applied to EXPORTED energy (revenue)
+#    extra_taxes is in RON/kWh, tva in %. Example: spot 1.00, extra 0.75,
+#    TVA 19 -> (1.00 + 0.75) * 1.19 = 2.0825 RON per kWh.
+#    Taxes are applied on top of the RAW cached day totals, so changing them
+#    does NOT require a cache rebuild.
 #
 #  Behaviour:
 #    - For a picked day D:
@@ -317,6 +327,39 @@ def compute_day_totals(
 
 
 # -----------------------------------------------------------------------------
+# Extra taxes + TVA
+# -----------------------------------------------------------------------------
+
+def apply_taxes(money: float, kwh: float, extra: float, tva: float) -> float:
+    """(spot*kWh + extra*kWh) * (1 + tva/100); money = sum(kWh * spot)."""
+    return (money + extra * kwh) * (1.0 + tva / 100.0)
+
+
+def parse_tax_args(args: list[str]) -> tuple[dict, list[str]]:
+    """Pull --charge-extra/--charge-tva/--discharge-extra/--discharge-tva
+    (each followed by a number) out of args. Returns (taxes, remaining_args)."""
+    keys = {
+        "--charge-extra": "charge_extra", "--charge-tva": "charge_tva",
+        "--discharge-extra": "discharge_extra", "--discharge-tva": "discharge_tva",
+    }
+    taxes = {v: 0.0 for v in keys.values()}
+    rest: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in keys:
+            try:
+                taxes[keys[a]] = float(str(args[i + 1]).replace(",", "."))
+            except (IndexError, ValueError):
+                pass                      # bad/missing value -> keep 0
+            i += 2
+            continue
+        rest.append(a)
+        i += 1
+    return taxes, rest
+
+
+# -----------------------------------------------------------------------------
 # Cache
 # -----------------------------------------------------------------------------
 
@@ -385,6 +428,7 @@ def get_day_totals(
 def compute_month_totals(
     cfg: dict, reader: RecorderReader, ref_day: date, today: date, tz,
     cache_dir: str, force_recompute: bool = False,
+    taxes: dict | None = None,
 ) -> dict:
     """
     Sum totals across all days of ref_day's calendar month up to
@@ -394,14 +438,19 @@ def compute_month_totals(
     end_day = min(today, all_days[-1])
     counted = [d for d in all_days if d <= end_day]
 
+    taxes = taxes or {}
     m_export = m_import = m_revenue = m_cost = 0.0
     for d in counted:
         t = get_day_totals(cfg, reader, d, today, tz, cache_dir,
                            force_recompute=force_recompute)
         m_export += t["export_kwh"]
         m_import += t["import_kwh"]
-        m_revenue += t["revenue"]
-        m_cost += t["cost"]
+        m_revenue += apply_taxes(t["revenue"], t["export_kwh"],
+                                 taxes.get("discharge_extra", 0.0),
+                                 taxes.get("discharge_tva", 0.0))
+        m_cost += apply_taxes(t["cost"], t["import_kwh"],
+                              taxes.get("charge_extra", 0.0),
+                              taxes.get("charge_tva", 0.0))
 
     return {
         "month": f"{ref_day.year:04d}-{ref_day.month:02d}",
@@ -429,6 +478,8 @@ def main(argv: list[str]) -> int:
     if "--rebuild-cache" in args:
         force_rebuild = True
         args.remove("--rebuild-cache")
+
+    taxes, args = parse_tax_args(args)
 
     cfg = load_config(args[0])
 
@@ -460,18 +511,23 @@ def main(argv: list[str]) -> int:
         # ---- Month totals (sum-of-days from month of picked day) ----
         month_totals = compute_month_totals(
             cfg, reader, picked_day, today, tz, cache_dir,
-            force_recompute=force_rebuild,
+            force_recompute=force_rebuild, taxes=taxes,
         )
     finally:
         reader.close()
+
+    day_revenue = apply_taxes(day_totals["revenue"], day_totals["export_kwh"],
+                              taxes["discharge_extra"], taxes["discharge_tva"])
+    day_cost = apply_taxes(day_totals["cost"], day_totals["import_kwh"],
+                           taxes["charge_extra"], taxes["charge_tva"])
 
     result = {
         "day": day_totals["day"],
         "export_kwh": round(day_totals["export_kwh"], 3),
         "import_kwh": round(day_totals["import_kwh"], 3),
-        "revenue": round(day_totals["revenue"], 2),
-        "cost": round(day_totals["cost"], 2),
-        "net": round(day_totals["net"], 2),
+        "revenue": round(day_revenue, 2),
+        "cost": round(day_cost, 2),
+        "net": round(day_revenue - day_cost, 2),
         "slots_missing": day_totals["slots_missing"],
 
         "month": month_totals["month"],
@@ -485,6 +541,7 @@ def main(argv: list[str]) -> int:
         "currency": cfg.get("currency", "RON"),
         "generated_at": datetime.now(tz).isoformat(timespec="seconds"),
         "cache_version": CACHE_VERSION,
+        "taxes": taxes,
     }
 
     out_path = cfg["output_path"]

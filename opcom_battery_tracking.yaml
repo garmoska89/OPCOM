@@ -4,6 +4,9 @@
 # OPCOM Battery Energy Tracking
 # =============================================================================
 # Tracks energy injected to / consumed from grid and associated revenue/cost.
+# Revenue/cost include the extra taxes + TVA inputs:
+#   money = (kWh * avg_price/1000 + kWh * extra_taxes) * (1 + tva/100)
+#   (discharge inputs -> revenue, charge inputs -> cost; 0 = nothing added)
 # Source: resolved via the global entity registry (sensor.opcom_entity_grid_power_net)
 #   -- returns the brand+device-specific net grid power sensor id.
 #   negative = exporting to grid
@@ -54,7 +57,9 @@ template:
         state: >-
           {% set energy = states('sensor.opcom_battery_export_today') | float(0) %}
           {% set avg_price = states('sensor.opcom_today_average') | float(0) %}
-          {{ (energy * avg_price / 1000) | round(2) }}
+          {% set extra = states('input_number.opcom_discharge_extra_taxes') | float(0) %}
+          {% set tva = states('input_number.opcom_discharge_tva') | float(0) %}
+          {{ ((energy * avg_price / 1000 + energy * extra) * (1 + tva / 100)) | round(2) }}
 
       # ---- Daily cost estimate (charge from grid) ----
       - name: "OPCOM Battery Cost Today"
@@ -65,7 +70,9 @@ template:
         state: >-
           {% set energy = states('sensor.opcom_battery_import_today') | float(0) %}
           {% set avg_price = states('sensor.opcom_today_average') | float(0) %}
-          {{ (energy * avg_price / 1000) | round(2) }}
+          {% set extra = states('input_number.opcom_charge_extra_taxes') | float(0) %}
+          {% set tva = states('input_number.opcom_charge_tva') | float(0) %}
+          {{ ((energy * avg_price / 1000 + energy * extra) * (1 + tva / 100)) | round(2) }}
 
       # ---- Daily net profit (revenue - cost) ----
       - name: "OPCOM Battery Profit Today"

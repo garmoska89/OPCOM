@@ -10,6 +10,16 @@
 # =============================================================================
 
 input_number:
+  # ---- Chart day selector (0 = today, -1 = yesterday ...) ----
+  # Recorder keeps 10 days by default, so history goes back at most -10.
+  opcom_chart_day_offset:
+    name: "OPCOM Chart Day Offset"
+    min: -10
+    max: 0
+    step: 1
+    mode: box
+    icon: mdi:calendar-arrow-left
+
   # ---- Battery ----
   opcom_battery_capacity_ah:
     name: "OPCOM Battery Capacity"
@@ -47,6 +57,27 @@ input_number:
     mode: box
     icon: mdi:cash
 
+  # Extra taxes + VAT applied to EXPORTED (discharge) energy in the Gross Money
+  # report: price_used = (spot_price_lei_per_kWh + extra_taxes) * (1 + tva/100).
+  # Defaults (0 / 0) = nothing added. Only affects the money report, not the optimizer.
+  opcom_discharge_extra_taxes:
+    name: "OPCOM Discharge Extra Taxes"
+    unit_of_measurement: "RON/kWh"
+    min: 0
+    max: 10
+    step: 0.01
+    mode: box
+    icon: mdi:cash-plus
+
+  opcom_discharge_tva:
+    name: "OPCOM Discharge TVA"
+    unit_of_measurement: "%"
+    min: 0
+    max: 100
+    step: 0.1
+    mode: box
+    icon: mdi:percent
+
   # Note: opcom_max_discharge_periods was REMOVED (2026-11 refactor).
   # The optimizer now produces the full queue of best discharge windows and
   # HA plays them one at a time on Solis slot 1 (slots 2-6 always empty).
@@ -77,6 +108,28 @@ input_number:
     step: 10
     mode: box
     icon: mdi:cash-minus
+
+  # Extra taxes + VAT applied to IMPORTED (charge/consumed) energy in the Gross
+  # Money report: price_used = (spot_price_lei_per_kWh + extra_taxes) * (1 + tva/100).
+  # Example: 1 kWh with extra taxes 0.75 -> (price + 0.75) then + TVA %.
+  # Defaults (0 / 0) = nothing added. Only affects the money report, not the optimizer.
+  opcom_charge_extra_taxes:
+    name: "OPCOM Charge Extra Taxes"
+    unit_of_measurement: "RON/kWh"
+    min: 0
+    max: 10
+    step: 0.01
+    mode: box
+    icon: mdi:cash-plus
+
+  opcom_charge_tva:
+    name: "OPCOM Charge TVA"
+    unit_of_measurement: "%"
+    min: 0
+    max: 100
+    step: 0.1
+    mode: box
+    icon: mdi:percent
 
   # opcom_max_charge_periods was also REMOVED (same reason as discharge).
 
