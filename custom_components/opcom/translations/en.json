@@ -1,0 +1,93 @@
+{
+  "config": {
+    "flow_title": "OPCOM",
+    "step": {
+      "user": {
+        "title": "OPCOM - inverter brand",
+        "description": "Select the brand of the inverter OPCOM should control.",
+        "data": {
+          "brand": "Inverter brand"
+        }
+      },
+      "device": {
+        "title": "OPCOM - inverter device",
+        "description": "Pick the detected inverter device (object-id prefix of its entities). {hint}",
+        "data": {
+          "device": "Inverter device"
+        }
+      },
+      "grid": {
+        "title": "OPCOM - grid power",
+        "description": "Select the sensor(s) reporting grid power in W. Several sensors are summed (e.g. master + slave inverters). Positive = import by default.",
+        "data": {
+          "grid_power_entities": "Grid power sensors",
+          "invert_grid_sign": "Invert grid sign (positive = export)",
+          "currency": "Currency label"
+        }
+      },
+      "reconfigure": {
+        "title": "OPCOM - inverter brand",
+        "description": "Change the inverter brand, then pick the device.",
+        "data": {
+          "brand": "Inverter brand"
+        }
+      }
+    },
+    "error": {
+      "no_devices": "No inverter devices were detected. Type the device prefix manually.",
+      "device_required": "An inverter device is required.",
+      "no_grid_entity": "Select at least one grid power sensor."
+    },
+    "abort": {
+      "single_instance_allowed": "OPCOM is already configured. Only one instance is allowed.",
+      "already_configured": "OPCOM is already configured.",
+      "reconfigure_successful": "Inverter settings updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "OPCOM options",
+        "description": "Grid power measurement used for the money ledger.",
+        "data": {
+          "grid_power_entities": "Grid power sensors",
+          "invert_grid_sign": "Invert grid sign (positive = export)",
+          "currency": "Currency label"
+        }
+      }
+    },
+    "error": {
+      "no_grid_entity": "Select at least one grid power sensor."
+    }
+  },
+  "services": {
+    "recalculate": {
+      "name": "Recalculate schedule",
+      "description": "Recompute the charge/discharge schedule now and apply it to the inverter."
+    },
+    "fetch_now": {
+      "name": "Fetch prices now",
+      "description": "Fetch the OPCOM price feed immediately, bypassing the polling gate."
+    },
+    "get_day_report": {
+      "name": "Get day report",
+      "description": "Return the energy and money report of a day.",
+      "fields": {
+        "date": {
+          "name": "Date",
+          "description": "Day to report (YYYY-MM-DD). Defaults to today."
+        }
+      }
+    },
+    "backfill": {
+      "name": "Backfill ledger",
+      "description": "Rebuild the ledger for past days from recorder history (best effort).",
+      "fields": {
+        "days": {
+          "name": "Days",
+          "description": "How many past days to backfill (1-10)."
+        }
+      }
+    }
+  }
+}
